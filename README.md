@@ -67,9 +67,7 @@ articulations, while you're away:
 **Install.** They need ReaImGui (ReaPack › ReaTeam Extensions). Then add this
 repository in **Extensions › ReaPack › Import repositories…** with
 `https://raw.githubusercontent.com/KallumS/Note-Position-Volume-Fixer/main/index.xml`
-and install *Note Fixer*. (Until this work is merged into `main`, copy the
-`reaper` folder into REAPER's `Scripts` folder instead and load both scripts
-with **Actions › Load ReaScript…**.)
+and install *Note Fixer*.
 
 **Measure.**
 

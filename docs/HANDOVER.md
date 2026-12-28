@@ -27,8 +27,8 @@ Explain in plain words; show pictures.
 | *Note Fixer for Mac*: hosts Audio Unit instruments, measures offline, same Lua via a C bridge | Done, 1.0 | The bridge here; on GitHub's macos-15: build, a self-test with Apple's DLS synth, the app starts |
 | Profile format version 2 and `Library.json` | Done | `docs/profile-format.md` |
 
-All work is on the branch `claude/kind-cray-otnrrc`. Nothing has been merged
-into `main`, so the ReaPack link in the README won't work until it is.
+All of it is on `main` (merged 30 November 2026), so the ReaPack link in the
+README works.
 
 ## Never tried for real
 
