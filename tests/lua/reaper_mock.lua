@@ -248,6 +248,18 @@ local api = {
     if not c then return false end
     return true, false, false, c.ppq, c.msg, c.chan, c.m2, c.m3
   end,
+  -- boolean retval, integer shape, number beztension  (0 square, 1 linear, 2 slow start/end, 3 fast start, 4 fast end, 5 bezier)
+  MIDI_GetCCShape = function(take, i)
+    local c = take.ccs[i + 1]
+    if not c then return false end
+    return true, c.shape or 0, c.tension or 0
+  end,
+  -- boolean
+  MIDI_SetCCShape = function(take, i, shape, tension, _)
+    local c = assert(take.ccs[i + 1], "no CC " .. i)
+    c.shape, c.tension = shape, tension
+    return true
+  end,
   MIDI_SetNote = function(take, i, sel, muted, sp, ep, chan, pitch, vel, _)
     local n = assert(take.notes[i + 1], "no note " .. i)
     if sel ~= nil then n.sel = sel end

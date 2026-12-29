@@ -79,6 +79,14 @@ enum SelfTest {
       let median3 = number(((r3["profile"] as? [String: Any])?["summary"] as? [String: Any])?["medianMs"])
       check(abs((median3 - median2) - 0.1) < 0.06, String(format: "each event lands on its sample: %.3f ms later", median3 - median2))
 
+      // CC11: a General MIDI synth answers it, and its curve is learnt
+      let exLayout = try bridge.call("layout", ["low": 60, "high": 71, "levels": [90], "takes": 1, "expression": true])
+      let exMono = try AUHost.renderOffline(fresh, events: AUHost.events(fromLayout: exLayout), seconds: number(exLayout["length"]))
+      let exResult = try bridge.measure(mono: exMono, sampleRate: 48000, request: ["layout": exLayout, "measure": [String: Any](), "meta": ["instrument": "DLS"]]) { _, _ in false }
+      let points = ((exResult["profile"] as? [String: Any])?["expression"] as? [String: Any])?["points"] as? [[String: Any]] ?? []
+      let curve = points.map { number($0["db"]) }
+      check(curve.count >= 4 && (curve.first ?? 0) < -10 && curve == curve.sorted(), "its response to CC11: " + points.map { String(format: "%.0f: %.1f dB", number($0["value"]), number($0["db"])) }.joined(separator: ", "))
+
       var calls = 0
       do {
         _ = try bridge.measure(mono: mono, sampleRate: 48000, request: request) { _, _ in calls += 1; return calls >= 3 }

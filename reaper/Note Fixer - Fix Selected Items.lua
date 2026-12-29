@@ -13,7 +13,7 @@
  *                 Needs ReaImGui, from the ReaTeam Extensions repository.
  * Author:         Kallum Shah
  * Links:          https://github.com/KallumS/Note-Position-Volume-Fixer
- * Version:        1.1
+ * Version:        1.2
  * Provides:
  *   npvf_json.lua
  *   npvf_fix.lua
@@ -24,7 +24,7 @@
 --]]
 
 local TITLE = "Note Fixer - Fix Selected Items"
-local VERSION = "1.1"
+local VERSION = "1.2"
 local SECTION = "NoteFixerFix"
 
 local imgui_path = reaper.ImGui_GetBuiltinPath and (reaper.ImGui_GetBuiltinPath() .. "/imgui.lua")
@@ -51,8 +51,16 @@ local VOLUME_TIPS = {
   "Off: leave the volume alone.",
 }
 
-local st = { timing = true, strength = 100, target = 0, volume = 1, tolerance = 1.0, ksmax = "" }
-local SAVED = { "timing", "strength", "target", "volume", "tolerance", "ksmax" }
+local TRUST = { "Any", "High or medium", "High only" }
+local TRUST_KEYS = { "low", "medium", "high" }
+local TRUST_TIPS = {
+  "Any: fix every note, however sure its measurement is.",
+  "High or medium: leave alone the notes whose measurements can't be trusted, such as those whose takes differ by more than 25 ms.",
+  "High only: fix only notes whose takes agree, and leave the rest for you to check.",
+}
+
+local st = { trust = 1, timing = true, strength = 100, target = 0, volume = 1, tolerance = 1.0, ksmax = "" }
+local SAVED = { "timing", "strength", "target", "volume", "tolerance", "ksmax", "trust" }
 
 local ui = {
   profiles = {}, names = {}, groups = {}, choice = {}, fallback = {},
@@ -112,8 +120,9 @@ local function fix()
   local opts = {
     timing = st.timing, strength = st.strength / 100, targetMs = st.target,
     volume = VOLUME_KEYS[st.volume], toleranceDb = st.tolerance, keyswitchMax = ksmax,
+    minConfidence = TRUST_KEYS[st.trust] or "low",
   }
-  local totals = { moved = 0, velocity = 0, cc11 = 0, fixed = 0 }
+  local totals = { moved = 0, velocity = 0, cc11 = 0, fixed = 0, high = 0, medium = 0, low = 0, held = 0, connected = 0 }
   local warnings, skipped = {}, {}
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
@@ -142,6 +151,15 @@ local function fix()
   if totals.velocity > 0 then parts[#parts + 1] = totals.velocity .. (totals.velocity == 1 and " velocity changed" or " velocities changed") end
   if totals.cc11 > 0 then parts[#parts + 1] = totals.cc11 .. " CC11 values written" end
   local msg = (#parts > 0 and table.concat(parts, ", ") .. "." or "Nothing needed changing.") .. " Undo puts it back."
+  if totals.high + totals.medium + totals.low > 0 then
+    msg = msg .. string.format(" Confidence: %d high, %d medium, %d low.", totals.high, totals.medium, totals.low)
+  end
+  if totals.connected > 0 then
+    msg = msg .. " " .. totals.connected .. (totals.connected == 1 and " connected note" or " connected notes") .. " placed by the patch's legato transitions."
+  end
+  if totals.held > 0 then
+    msg = msg .. " " .. totals.held .. (totals.held == 1 and " note was" or " notes were") .. " left alone for you to check, and selected in the MIDI editor."
+  end
   if #skipped > 0 then msg = msg .. " Left alone, with no instrument chosen: " .. table.concat(skipped, ", ") .. "." end
   local seen = {}
   for _, w in ipairs(warnings) do if not seen[w] then seen[w] = true; msg = msg .. " " .. w end end
@@ -213,6 +231,11 @@ local function settingsSection()
   ImGui.SameLine(ctx)
   local p = U.choice("vol", VOLUME, st.volume, VOLUME_TIPS)
   if p then st.volume = p; saveState() end
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Fix notes with confidence")
+  ImGui.SameLine(ctx)
+  p = U.choice("trust", TRUST, st.trust, TRUST_TIPS)
+  if p then st.trust = p; saveState() end
   c, v = U.number("Leave alone within (dB)", st.tolerance, 0, 12, 0.5, "%.1f", 110, "Leave alone within: differences smaller than this aren't corrected.")
   if c then st.tolerance = v; saveState() end
   ImGui.SameLine(ctx, 0, 20)

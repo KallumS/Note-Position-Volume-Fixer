@@ -1,6 +1,7 @@
 # Handover
 
-Where things stood on 20 November 2026, when the first chat was cleared.
+Where things stood on 29 December 2026, after an outside review's findings were
+fixed and its suggestions built (decisions 0012 to 0016).
 Read this, then `CLAUDE.md`, before changing anything. The whole first
 conversation is in [`chat/2026-11-13-chat.md`](chat/2026-11-13-chat.md).
 
@@ -20,9 +21,9 @@ Explain in plain words; show pictures.
 
 | Part | State | Tested by |
 | --- | --- | --- |
-| The page (`Note-Position-Volume-Fixer.html`): fix a MIDI file from its render or from a profile | Done | 35 engine tests, the page in Chromium |
-| *Note Fixer - Measure Libraries* (REAPER): captures an instrument, imports its articulations from a map, plays every key on a new track offline, saves profiles | Done, 1.1 | Lua tests, Lua against the page's engine, both windows in a mock REAPER |
-| *Note Fixer - Fix Selected Items* (REAPER): each note fixed by its own articulation's profile | Done, 1.1 | as above |
+| The page (`Note-Position-Volume-Fixer.html`): fix a MIDI file from its render or from a profile, rate each correction, verify the result | Done | 74 engine tests; `ui_test.js` has checks added on 29 December that haven't been run |
+| *Note Fixer - Measure Libraries* (REAPER): captures an instrument, imports its articulations from a map, plays every key on a new track offline, legato and CC11 response included, saves profiles | Done, 1.2 | Lua tests, Lua against the page's engine, both windows in a mock REAPER |
+| *Note Fixer - Fix Selected Items* (REAPER): each note fixed by its own articulation's profile, connected notes by their transitions | Done, 1.2 | as above |
 | Map import: Cubase expression maps, Logic articulation sets (Art Conductor), Reaticulate banks | Done | Fixtures, and 242 real maps from public repositories (not committed) |
 | *Note Fixer for Mac*: hosts Audio Unit instruments, measures offline, same Lua via a C bridge | Done, 1.0 | The bridge here; on GitHub's macos-15: build, a self-test with Apple's DLS synth, the app starts |
 | Profile format version 2 and `Library.json` | Done | `docs/profile-format.md` |
@@ -44,8 +45,9 @@ questions:
 - Mac: whether each player's window shows (`requestViewController`, else
   the Cocoa view), whether *Remember This Patch* (`fullState`) brings the
   patch back, and whether players load samples before an offline render.
-- Both: real libraries' reverb, noisy attacks and legato transitions
-  (measured as first notes only).
+- Both: real libraries' reverb and noisy attacks; legato transitions,
+  confidence limits and CC11 response (0013, 0015, 0016), all set on made-up
+  sound; and what *Verify Correction* (0014) says of a real fix.
 - Logic sets using program changes or channels (no example seen).
 
 ## Next, if the user wants it
@@ -53,8 +55,8 @@ questions:
 - The first real test, and fixing what it shows.
 - A Max for Live device that applies a profile to a clip in place (the
   research's option C), so Ableton needs no export.
-- A ReaPack version 1.2 (it must add `npvf_library.lua`), and merging the
-  branch so the ReaPack link works.
+- A setting in the Mac app for measuring expression and legato (it always does
+  the first, and the second by name).
 - Studio One, Dorico, Digital Performer, Cakewalk maps.
 - A text size choice in the REAPER windows.
 - Notarising the Mac app (needs the user's Apple Developer account).

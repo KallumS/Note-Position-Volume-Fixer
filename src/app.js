@@ -13,6 +13,7 @@
     source: 'render', midi: null, midiName: '', track: -1, audio: null, audioName: '', lossy: false,
     profiles: [], profile: null, result: null, plan: null, selected: -1,
     calAudio: null, calName: '', calParams: null,
+    sent: null, // the plan whose fixed file was last downloaded: what a verifying render is a render of
   };
 
   // ---------------------------------------------------------------- helpers
@@ -81,7 +82,7 @@
       const lo = Math.min.apply(null, Array.from(keys)), hi = Math.max.apply(null, Array.from(keys));
       const d = p.entries.map(e => e.delayMs);
       $('profile-info').textContent = keys.size + ' keys from ' + NPVF.noteName(lo) + ' to ' + NPVF.noteName(hi) +
-        ', heard ' + fmt(Math.min.apply(null, d), 0) + ' to ' + fmt(Math.max.apply(null, d), 0) + ' ms late. Learned ' + new Date(p.created).toLocaleDateString() + '.';
+        ', heard ' + fmt(Math.min.apply(null, d), 0) + ' to ' + fmt(Math.max.apply(null, d), 0) + ' ms late. ' + (NPVF.expressionOf(p) ? aboutExpression(p) + ' ' : '') + (p.legato ? aboutLegato(p) + ' ' : '') + 'Learned ' + new Date(p.created).toLocaleDateString() + '.';
     } else {
       $('profile-info').textContent = 'A profile is learned once per patch from a test render, then fixes any part played on that patch without rendering it.';
     }
@@ -112,6 +113,7 @@
       const tracks = NPVF.noteTracks(midi);
       if (!tracks.length) throw new Error(file.name + ' has no notes in it.');
       state.midi = midi; state.midiName = file.name;
+      sentPlan(null);
       state.track = tracks.length > 1 ? tracks[0].index : -1;
       $('midi-name').textContent = file.name;
       const tm = NPVF.tempoMap(midi);
@@ -217,6 +219,7 @@
       timingMode: radio('timing'), timingStrength: num('strength', 100) / 100, targetMs: num('target', 0), moveEnds: $('moveends').checked,
       volumeMode: radio('volume'), volumeTarget: radio('using'), toleranceDb: num('tolerance', 1),
       dbPerVelocity: isFinite(dbv) && dbv > 0 ? dbv : null, cc11Base: num('cc11base', 100), dbPerCC: num('dbcc', 0.3),
+      minConfidence: radio('trust'),
     };
   }
 
@@ -270,17 +273,27 @@
     if (s.velocityChanged) parts.push(s.velocityChanged + (s.velocityChanged === 1 ? ' velocity changes' : ' velocities change'));
     if (s.cc11Written) parts.push(s.cc11Written + ' CC11 values written');
     status((r.profile ? 'Looked up ' : 'Measured ') + r.stats.found + ' of ' + r.stats.notes + ' notes. ' + (parts.length ? parts.join(', ') + '.' : 'Nothing needs changing.'));
-    const msgs = r.warnings.slice();
+    const conf = s.confidence;
+    const msgs = r.warnings.concat(p.warnings);
+    if (r.stats.found) msgs.push({ info: true, text: 'Confidence: ' + conf.high + ' high, ' + conf.medium + ' medium, ' + conf.low + ' low.' +
+      (s.held ? ' ' + s.held + (s.held === 1 ? ' note was' : ' notes were') + ' left alone for you to check: they are marked Left alone in the table.' : '') +
+      (s.velocityHeld ? ' ' + s.velocityHeld + (s.velocityHeld === 1 ? ' note keeps its' : ' notes keep their') + ' velocity, because a new one could play a different sample.' : '') });
+    if (r.profile && r.profile.entries.every(e => !(e.takes >= 2))) msgs.push({ info: true, text: 'This profile has one take of each note, so nothing can be rated high. Learn it again with two or more takes to see which notes vary.' });
     if (state.lossy) msgs.push('Compressed audio (MP3, AAC, Ogg) can start with a little added silence. Render a WAV or AIFF for exact timing.');
     if (p.barsAdded) msgs.push({ info: true, text: 'Some notes now start before the clip did, so the fixed file begins ' + p.barsAdded + (p.barsAdded === 1 ? ' bar' : ' bars') + ' earlier. Place it ' + p.barsAdded + (p.barsAdded === 1 ? ' bar' : ' bars') + ' before where the original starts.' });
     if (!r.profile && s.velocityChanged && radio('timing') !== 'off') msgs.push({ info: true, text: 'A new velocity can play a different sample with its own delay. Render the fixed part and check it here again; a second pass is usually smaller.' });
     if (r.preferCC11) msgs.push({ info: true, text: 'This profile was measured on CC1, for long notes played on the mod wheel: each note is looked up by its CC1, and loudness is evened out with CC11.' });
+    if (s.connected) msgs.push({ info: true, text: s.connected + (s.connected === 1 ? ' note overlaps' : ' notes overlap') + " the one before, so " + (s.connected === 1 ? 'it is' : 'they are') + " placed by the patch's legato transitions. Connected notes keep their velocity, because legato patches often choose the transition's speed by it." });
+    else if (r.profile && r.measured.filter(n => n.joins).length >= 4) msgs.push({ info: true, text: 'Some notes overlap the one before. If this is a legato patch, learn it again with Measure legato on: connected notes are often much later than notes on their own.' });
+    if (r.profile && s.cc11Written && !NPVF.expressionOf(r.profile)) msgs.push({ info: true, text: "This profile doesn't know how the patch reacts to CC11, so " + num('dbcc', 0.3) + ' dB a step is assumed. Learn it again with Measure expression on for a closer fix.' });
     if (r.chords) msgs.push({ info: true, text: r.chords + (r.chords === 1 ? ' chord was' : ' chords were') + ' measured as one attack and moved together. A learned profile can also line up the notes inside a chord.' });
     if (!r.profile && r.model && !r.model.fitted && radio('volume') !== 'off') msgs.push({ info: true, text: 'Volume is left alone: too few notes were found to judge.' });
     messages(msgs);
     $('download').disabled = false;
     $('download-note').textContent = baseName(state.midiName) + ' (fixed).mid';
     $('results').classList.remove('hidden');
+    $('verify').classList.remove('hidden');
+    verifyInfo();
     drawAll();
     fillTable();
   }
@@ -292,9 +305,9 @@
     const t = [];
     t.push(['Notes found', r.stats.found + ' <span class="arrow">of</span> ' + r.stats.notes]);
     t.push([r.profile ? 'Typical delay (profile)' : 'Typically heard late by', fmt(r.stats.medianMs, 0) + ' ms']);
-    t.push(['Spread between notes', fmt(s.timingSpreadBeforeMs, 0) + ' <span class="arrow">→</span> ' + fmt(s.timingSpreadAfterMs, 0) + ' ms']);
+    t.push(['Spread between notes (estimate)', fmt(s.timingSpreadBeforeMs, 0) + ' <span class="arrow">→</span> ' + fmt(s.timingSpreadAfterMs, 0) + ' ms']);
     if (radio('volume') !== 'off' && isFinite(s.loudSdAfterDb) && (r.model.fitted || r.profile)) {
-      t.push(['Unintended loudness', fmt(s.loudSdBeforeDb, 1) + ' <span class="arrow">→</span> ' + fmt(s.loudSdAfterDb, 1) + ' dB']);
+      t.push(['Unintended loudness (estimate)', fmt(s.loudSdBeforeDb, 1) + ' <span class="arrow">→</span> ' + fmt(s.loudSdAfterDb, 1) + ' dB']);
     }
     $('tiles').innerHTML = t.map(([k, v]) => '<div class="tile"><div class="dim">' + k + '</div><div class="big">' + v + '</div></div>').join('');
   }
@@ -419,8 +432,9 @@
     if (ch.shiftMs) acts.push('moves ' + fmt(Math.abs(ch.shiftMs), 0) + ' ms ' + (ch.shiftMs < 0 ? 'earlier' : 'later'));
     if (ch.velChange) acts.push('velocity ' + n.vel + ' → ' + ch.newVel);
     if (ch.cc11 !== null && ch.cc11 !== undefined) acts.push('CC11 ' + ch.cc11);
-    s += acts.length ? 'It ' + acts.join(', ') + '.' : 'It stays as it is.';
-    if (n.check) s += ' Worth a listen: ' + (n.under ? 'it was measured under other notes.' : n.atEdge ? 'it was found at the edge of where it could be.' : 'it differs from other notes on the same key.');
+    s += acts.length ? 'It ' + acts.join(', ') + '.' : ch.held ? "It's left alone." : 'It stays as it is.';
+    s += ' Confidence: ' + ch.confidence + (ch.why ? ', because ' + ch.why : '') + '.';
+    if (ch.held && NPVF.CONFIDENCE.level[ch.confidence] >= NPVF.CONFIDENCE.level[radio('trust')]) s += ' A note it starts with is rated lower, and they stay together.';
     return s;
   }
 
@@ -438,7 +452,7 @@
         esc(n.measuredOn || '–'),
       ];
       return '<tr data-i="' + i + '" tabindex="' + (sel ? 0 : -1) + '" aria-selected="' + sel + '">' + cells.map(v => '<td>' + v + '</td>').join('') +
-        '<td class="check">' + (n.check ? 'Check' : '') + '</td></tr>';
+        '<td class="conf ' + (n.found ? ch.confidence : '') + '">' + (n.found ? ch.confidence[0].toUpperCase() + ch.confidence.slice(1) + (ch.held ? ' · Left alone' : '') : '–') + '</td></tr>';
     });
     $('table').tBodies[0].innerHTML = rows.join('');
     $('th-late').textContent = r.profile ? 'Expected late (ms)' : 'Heard late (ms)';
@@ -478,14 +492,29 @@
     if (ksText && ks === null) return { error: 'Write the keyswitch as a note name, such as C-1, or leave it empty.' };
     const bpm = num('cal-bpm', 120);
     if (!(bpm >= 20 && bpm <= 400)) return { error: "Write your project's tempo, between 20 and 400 BPM." };
-    return { low, high, velocities: Array.from(new Set(vels)).sort((a, b) => a - b), repeats: takes, keyswitch: ks, bpm };
+    return { low, high, velocities: Array.from(new Set(vels)).sort((a, b) => a - b), repeats: takes, keyswitch: ks, bpm, expression: $('cal-expr').checked, legato: $('cal-legato').checked };
+  }
+
+  /** What a profile knows of connected notes, in words. */
+  function aboutLegato(p) {
+    if (!p.legato) return 'No legato transitions were heard.';
+    const d = p.legato.transitions.map(q => q.delayMs);
+    return 'Connected notes are heard ' + fmt(Math.min.apply(null, d), 0) + ' to ' + fmt(Math.max.apply(null, d), 0) + ' ms late.';
+  }
+
+  /** What a profile knows of CC11, in words. */
+  function aboutExpression(p) {
+    const e = NPVF.expressionOf(p);
+    if (!e) return "Its response to CC11 couldn't be measured.";
+    if (!e.reacts) return "This patch doesn't react to CC11.";
+    return 'CC11 changes its loudness by ' + fmt(e.rangeDb, 0) + ' dB from ' + e.points[0].value + ' to ' + e.points[e.points.length - 1].value + '.';
   }
 
   function updateCalLength() {
     const c = calParams();
     if (c.error) { $('cal-length').textContent = c.error; return; }
     const sec = NPVF.calibrationLength(c);
-    const notes = (c.high - c.low + 1) * c.velocities.length * c.repeats;
+    const notes = NPVF.calibrationNotes(c);
     $('cal-length').textContent = notes + ' notes, ' + (sec >= 90 ? Math.round(sec / 60) + ' minutes' : Math.round(sec) + ' seconds');
   }
 
@@ -503,6 +532,7 @@
       const r = NPVF.analyse(midi, state.calAudio, {
         alignTo: o.alignTo, maxDelayMs: Math.max(o.maxDelayMs, 400), spreadMs: Math.max(o.maxDelayMs, 400),
         audioOffsetMs: o.audioOffsetMs, method: o.method, keyswitchMax: c.keyswitch === null ? -1 : c.keyswitch,
+        testMidi: true,
       });
       const prof = NPVF.learnProfile(r, name);
       if (r.stats.found < r.stats.notes * 0.8) {
@@ -513,7 +543,8 @@
       const oddKeys = Array.from(new Set(odd.map(e => NPVF.noteName(e.pitch))));
       $('cal-status').textContent = 'Learned "' + name + '" from ' + r.stats.found + ' of ' + r.stats.notes + ' notes: heard ' +
         fmt(r.stats.minMs, 0) + ' to ' + fmt(r.stats.maxMs, 0) + ' ms late. ' +
-        (oddKeys.length ? 'Keys 1.5 dB or more off: ' + oddKeys.slice(0, 12).join(', ') + (oddKeys.length > 12 ? '…' : '') + '.' : 'No key is 1.5 dB or more off.');
+        (oddKeys.length ? 'Keys 1.5 dB or more off: ' + oddKeys.slice(0, 12).join(', ') + (oddKeys.length > 12 ? '…' : '') + '.' : 'No key is 1.5 dB or more off.') +
+        (c.expression ? ' ' + aboutExpression(prof) : '') + (c.legato ? ' ' + aboutLegato(prof) : '');
       document.getElementById('src-profile').checked = true;
       setSource('profile');
     } catch (e) {
@@ -521,6 +552,85 @@
       $('cal-status').textContent = '';
     }
     $('cal-learn').disabled = !state.calAudio;
+  }
+
+  // --------------------------------------------------------------- verifying
+
+  /** A fixed file was downloaded (or a new part opened): what's verified from now on. */
+  function sentPlan(p) {
+    state.sent = p;
+    $('verify-results').classList.add('hidden');
+    $('verify-status').textContent = $('verify-error').textContent = '';
+    $('verify-name').textContent = 'No render of the fixed part yet';
+    $('verify-choose').disabled = !p;
+    if (!p) $('verify').classList.toggle('hidden', !state.plan);
+    verifyInfo();
+  }
+  function verifyInfo() {
+    $('verify-info').textContent = !state.sent ? 'Download the fixed MIDI first.'
+      : state.sent !== state.plan ? 'You have changed settings since the last download. This checks the file you downloaded; to check the new settings, download again.'
+        : 'Drop the WAV or AIFF of the fixed part here.';
+  }
+
+  async function takeVerify(file) {
+    $('verify-error').textContent = '';
+    $('verify-results').classList.add('hidden');
+    const p = state.sent;
+    if (!p) { $('verify-error').textContent = 'Press Download Fixed MIDI first, then render that file.'; return; }
+    $('verify-name').textContent = file.name;
+    $('verify-status').textContent = 'Measuring every note again…';
+    await later();
+    try {
+      const { audio } = await decodeAudioFile(await file.arrayBuffer(), file.name);
+      if (p !== state.sent) return;
+      const v = NPVF.verify(p, audio, { audioOffsetMs: num('offset', 0) });
+      $('verify-status').textContent = verdict(v);
+      showVerified(v);
+    } catch (e) {
+      $('verify-status').textContent = '';
+      $('verify-error').textContent = e.message || String(e);
+    }
+  }
+
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+
+  function verdict(v) {
+    const s = v.summary;
+    if (v.problem === 'few') return 'No verdict: only ' + s.judged + ' of ' + plural(s.notes, 'note', 'notes') + ' could be measured well enough. Check that this is a render of the fixed file, from its start, with no reverb. Fast or overlapping parts are hard to measure: try a simpler part on the same patch.';
+    if (v.problem === 'unfixed') return 'No verdict: the notes are where they were before the fix, so this looks like a render of the original part. Render the downloaded file, and check your DAW imported it without snapping its notes to the grid.';
+    if (v.problem === 'lag') return 'No verdict: nearly every note is heard about ' + fmt(Math.abs(v.lagMs), 0) + ' ms ' + (v.lagMs > 0 ? 'later' : 'earlier') + ' than estimated. When all of them are out by the same amount, the render usually starts at a different moment from the MIDI. Render both from the same place. If they already are, the patch itself has changed: measure it again.';
+    const parts = [];
+    const off = ' Notes are typically ' + fmt(s.offMeasuredMs, 0) + ' ms from where they should be; without the fix, ' + fmt(s.offBeforeMs, 0) + ' ms.';
+    if (v.timing === 'better') parts.push('The timing fix works on this part.' + off);
+    else if (v.timing === 'partly') parts.push('The timing is closer than before, but still well off.' + off + ' Measure this patch again.');
+    else if (v.timing === 'worse') parts.push('The timing fix made this part worse.' + off + ' Measure this patch again before using it.');
+    else if (v.timing === 'little') parts.push('The timing fix made little difference.' + off);
+    if (s.further) parts.push(plural(s.further, 'note is', 'notes are') + ' further off than before.');
+    if (v.volume === 'better') parts.push('Loudness is more even.');
+    else if (v.volume === 'worse') parts.push('Loudness is less even than before.');
+    else if (v.volume === 'little') parts.push('Loudness is about as even as before.');
+    if (s.unsure) parts.push(plural(s.unsure, "note", "notes") + " couldn't be judged: unclear in the render, or far from where expected. Listen to " + (s.unsure === 1 ? 'it.' : 'them.'));
+    return parts.join(' ') || 'Nothing was changed in this part, so there is nothing to verify.';
+  }
+
+  const OUTCOME = { landed: 'On the note', closer: 'Closer', same: 'No better', further: 'Further off', left: 'Not moved', unsure: 'Not judged' };
+
+  function showVerified(v) {
+    const s = v.summary, r = state.sent.result;
+    const three = (a, b, c, d, unit) => '<span class="three">' + fmt(a, d) + ' <span class="arrow">→</span> ' + fmt(c, d) + ' ' + unit + '</span><div class="dim">estimated ' + fmt(b, d) + ' ' + unit + '</div>';
+    const t = [];
+    t.push(['Within 10 ms of the note', '<span class="three">' + s.onGrid + ' <span class="arrow">of</span> ' + s.judged + '</span><div class="dim">notes judged</div>']);
+    t.push(['Typically off by', three(s.offBeforeMs, s.offEstimatedMs, s.offMeasuredMs, 0, 'ms')]);
+    t.push(['Spread between notes', three(s.spreadBeforeMs, s.spreadEstimatedMs, s.spreadMeasuredMs, 0, 'ms')]);
+    if (isFinite(s.loudMeasuredDb)) t.push(['Unintended loudness', three(s.loudBeforeDb, s.loudEstimatedDb, s.loudMeasuredDb, 1, 'dB')]);
+    $('verify-tiles').innerHTML = t.map(([k, x]) => '<div class="tile"><div class="dim">' + k + '</div><div class="big">' + x + '</div></div>').join('');
+    $('verify-tiles').classList.toggle('hidden', v.problem === 'few');
+    $('verify-table').tBodies[0].innerHTML = v.notes.map((n, i) => '<tr>' + [
+      i + 1, NPVF.noteName(n.note.pitch), NPVF.position(n.note.startTick, r.midi, r.timeSig),
+      n.judged ? signed(n.beforeMs, 0) : '–', n.note.found ? signed(n.estimatedMs, 0) : '–', n.judged ? signed(n.measuredMs, 0) : '–',
+      n.judged && isFinite(n.loudnessDb) ? signed(n.loudnessDb, 1) : '–',
+    ].map(x => '<td>' + x + '</td>').join('') + '<td class="conf ' + (n.outcome === 'further' ? 'low' : '') + '">' + OUTCOME[n.outcome] + (n.outcome === 'unsure' ? ': ' + esc(n.why) : '') + '</td></tr>').join('');
+    $('verify-results').classList.remove('hidden');
   }
 
   // ----------------------------------------------------------------- wiring
@@ -552,6 +662,9 @@
     wireDrop('drop-audio', takeAudio, isAudio);
     wireDrop('profile-box', takeProfileFile, isJson);
     wireDrop('drop-cal', takeCalAudio, isAudio);
+    wireDrop('drop-verify', takeVerify, isAudio);
+    $('verify-choose').addEventListener('click', () => $('verify-input').click());
+    $('verify-input').addEventListener('change', e => { if (e.target.files[0]) takeVerify(e.target.files[0]); e.target.value = ''; });
     // dropped anywhere else: sent where it belongs
     document.addEventListener('dragover', e => e.preventDefault());
     document.addEventListener('drop', e => {
@@ -579,7 +692,7 @@
       storeProfiles(); fillProfiles(); schedule();
     });
 
-    ['cal-low', 'cal-high', 'cal-vels', 'cal-takes', 'cal-ks', 'cal-bpm'].forEach(id => $(id).addEventListener('input', () => { state.calParams = null; updateCalLength(); }));
+    ['cal-low', 'cal-high', 'cal-vels', 'cal-takes', 'cal-ks', 'cal-bpm', 'cal-expr', 'cal-legato'].forEach(id => $(id).addEventListener('input', () => { state.calParams = null; updateCalLength(); }));
     $('cal-download').addEventListener('click', () => {
       const c = calParams();
       $('cal-error').textContent = c.error || '';
@@ -592,12 +705,13 @@
     // measuring settings re-measure; fixing settings only re-plan
     ['align', 'maxdelay', 'spread', 'offset', 'ksmax', 'method', 'bpm'].forEach(id => $(id).addEventListener('change', schedule));
     ['target', 'tolerance', 'dbvel', 'cc11base', 'dbcc', 'moveends'].forEach(id => $(id).addEventListener('change', replan));
-    ['timing', 'volume', 'using'].forEach(n => document.querySelectorAll('input[name=' + n + ']').forEach(el => el.addEventListener('change', replan)));
+    ['timing', 'volume', 'using', 'trust'].forEach(n => document.querySelectorAll('input[name=' + n + ']').forEach(el => el.addEventListener('change', replan)));
     $('strength').addEventListener('input', e => { $('strength-out').textContent = e.target.value + '%'; replan(); });
 
     $('download').addEventListener('click', () => {
       if (!state.plan) return;
       download(NPVF.applyPlan(state.plan), baseName(state.midiName) + ' (fixed).mid', 'audio/midi');
+      sentPlan(state.plan);
     });
 
     $('overview').addEventListener('click', e => {

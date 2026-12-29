@@ -15,7 +15,7 @@
  *                 Needs ReaImGui, from the ReaTeam Extensions repository.
  * Author:         Kallum Shah
  * Links:          https://github.com/KallumS/Note-Position-Volume-Fixer
- * Version:        1.1
+ * Version:        1.2
  * Provides:
  *   npvf_json.lua
  *   npvf_measure.lua
@@ -27,7 +27,7 @@
 --]]
 
 local TITLE = "Note Fixer - Measure Libraries"
-local VERSION = "1.1"
+local VERSION = "1.2"
 local SECTION = "NoteFixerMeasure"
 
 local imgui_path = reaper.ImGui_GetBuiltinPath and (reaper.ImGui_GetBuiltinPath() .. "/imgui.lua")
@@ -52,13 +52,14 @@ local ctx
 
 local SWITCHES = { "None", "Keyswitch", "CC", "Program change", "MIDI channel" }
 local SWITCH_KEYS = { "none", "keyswitch", "cc", "program", "channel" }
+local LEGATO = { "By Name", "All", "Off" }
 local DYNAMICS = { "Velocity", "CC1 (mod wheel)" }
 
 local st = {
   low = "C0", high = "C6", levels = "30, 60, 90, 120", takes = 2,
-  wait = 15, leaveOut = true, skip = true, keep = false, align = 1,
+  wait = 15, leaveOut = true, skip = true, keep = false, align = 1, expression = true, legato = 1,
 }
-local SAVED = { "low", "high", "levels", "takes", "wait", "leaveOut", "skip", "keep", "align" }
+local SAVED = { "low", "high", "levels", "takes", "wait", "leaveOut", "skip", "keep", "align", "expression", "legato" }
 
 local ui = {
   instruments = {}, sel = 1, log = {}, status = "", running = false, stop = false,
@@ -103,7 +104,24 @@ local function testOptions()
   end
   table.sort(levels)
   if #levels == 0 then return nil, "Write at least one level between 1 and 127." end
-  return { low = low, high = high, levels = levels, takes = math.max(1, math.min(8, st.takes)) }
+  return { low = low, high = high, levels = levels, takes = math.max(1, math.min(8, st.takes)), expression = st.expression }
+end
+
+--- What the test found of connected notes, for the log.
+local function aboutLegato(prof)
+  if not prof.legato then return " No legato transitions were heard." end
+  local lo, hi = math.huge, 0
+  for _, q in ipairs(prof.legato.transitions) do lo = math.min(lo, q.delayMs); hi = math.max(hi, q.delayMs) end
+  return string.format(" Connected notes %.0f to %.0f ms late.", lo, hi)
+end
+
+--- What the test found of CC11, for the log.
+local function aboutExpression(prof)
+  local e = prof.expression
+  if not e then return " Its response to CC11 couldn't be measured." end
+  local range = e.points[#e.points].db - e.points[1].db
+  if range < M.EXPRESSION.reactsDb then return " It doesn't react to CC11." end
+  return string.format(" CC11 changes its loudness by %.0f dB from %d to %d.", range, e.points[1].value, e.points[#e.points].value)
 end
 
 --- A hand-made articulation's single switch (Switch, Value, CC columns).
@@ -150,6 +168,11 @@ local function wait(seconds, what)
     coroutine.yield()
   end
   return true
+end
+
+--- Whether to measure an articulation's connected notes: by its name, or the instrument's if it has none.
+local function wantsLegato(a, inst)
+  return st.legato == 2 or (st.legato == 1 and Maps.looksLegato(a.name ~= "" and a.name or inst.name, a.category))
 end
 
 local function jobs(opts)
@@ -203,7 +226,7 @@ local function run()
           else
             local cc1 = (a.dynamics or 1) == 2
             local layout = M.testLayout({
-              low = opts.low, high = opts.high, levels = opts.levels, takes = opts.takes,
+              low = opts.low, high = opts.high, levels = opts.levels, takes = opts.takes, expression = opts.expression, legato = wantsLegato(a, inst),
               send = send, outChannel = outChannel, skip = keyswitchKeys(inst), dynamics = cc1 and "cc1" or "velocity",
             })
             local res, fs
@@ -215,7 +238,7 @@ local function run()
               render, fs = rnd, rnd.fs
               local slice = reaper.time_precise()
               local got = M.measure(render.read, render.fs, layout.notes,
-                { alignTo = st.align == 2 and "start" or "attack", dynamics = cc1 and "cc1" or "velocity" },
+                { alignTo = st.align == 2 and "start" or "attack", dynamics = cc1 and "cc1" or "velocity", pairs = layout.pairs },
                 function(i, n)
                   if ui.stop then error(STOP) end
                   ui.status = "Measuring " .. label .. string.format(": note %d of %d", i, n)
@@ -263,9 +286,10 @@ local function run()
                   local odd = {}
                   for _, k in ipairs(prof.summary.offKeys) do odd[#odd + 1] = U.noteName(k) end
                   local range = prof.range.low <= prof.range.high and (" Plays " .. U.noteName(prof.range.low) .. " to " .. U.noteName(prof.range.high) .. ".") or ""
-                  log(string.format("%s: %d of %d notes, heard %.0f to %.0f ms late.%s%s", label, res.stats.found, res.stats.notes,
+                  log(string.format("%s: %d of %d notes, heard %.0f to %.0f ms late.%s%s%s", label, res.stats.found, res.stats.notes,
                     res.stats.minMs, res.stats.maxMs, range,
-                    #odd > 0 and (" Keys 1.5 dB or more off: " .. table.concat(odd, ", ", 1, math.min(#odd, 12)) .. (#odd > 12 and "…" or "") .. ".") or ""))
+                    #odd > 0 and (" Keys 1.5 dB or more off: " .. table.concat(odd, ", ", 1, math.min(#odd, 12)) .. (#odd > 12 and "…" or "") .. ".") or "",
+                    (opts.expression and aboutExpression(prof) or "") .. (layout.pairs and aboutLegato(prof) or "")))
                 else
                   log(label .. ": couldn't save the profile: " .. tostring(we), true)
                 end
@@ -527,19 +551,36 @@ local function testSection()
   ImGui.SameLine(ctx, 0, 20)
   c, v = U.check("Keep the test renders", st.keep, "Keep the test renders: leave the rendered audio in the project's media folder.")
   if c then st.keep = v; saveState() end
+  ImGui.SameLine(ctx, 0, 20)
+  c, v = U.check("Measure expression (CC11)", st.expression, "Measure expression (CC11): also play five keys at five CC11 values, so volume fixes through CC11 suit the patch.")
+  if c then st.expression = v; saveState() end
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Measure legato")
+  ImGui.SameLine(ctx)
+  p = U.choice("legato", LEGATO, st.legato,
+    { "By Name: connected notes are measured too, for articulations with legato, portamento or slur in their names.",
+      "All: every articulation's connected notes are measured. Much longer.", "Off: only notes played on their own." })
+  if p then st.legato = p; ui.countAt = nil; saveState() end
   local opts, err = testOptions()
   if not opts then U.warn(err) else
-    local per = M.testSeconds(opts)
+    local per, notesEach = M.testSeconds(opts)
     -- which articulations still need measuring: looked up now and then, not every frame
     if not ui.countAt or reaper.time_precise() - ui.countAt > 2 then
       ui.count = 0
-      for _, j in ipairs(jobs(opts)) do ui.count = ui.count + #j.arts end
+      ui.legatoCount = 0
+      for _, j in ipairs(jobs(opts)) do
+        ui.count = ui.count + #j.arts
+        for _, a in ipairs(j.arts) do if wantsLegato(a, j.inst) then ui.legatoCount = ui.legatoCount + 1 end end
+      end
       ui.countAt = reaper.time_precise()
     end
     local count = ui.count
-    local total = per * count
+    opts.legato = true
+    local extra = M.testSeconds(opts) - per
+    local total = per * count + extra * ui.legatoCount
+    if ui.legatoCount > 0 then U.dim(string.format("%d of them also %s connected notes, %d:%02d more each.", ui.legatoCount, ui.legatoCount == 1 and "plays" or "play", extra // 60, math.floor(extra % 60))) end
     U.dim(string.format("Each articulation plays %d notes, %d:%02d of audio. %d to measure: %d h %02d min of audio, which REAPER renders faster than it plays.",
-      (opts.high - opts.low + 1) * #opts.levels * opts.takes, per // 60, math.floor(per % 60), count, total // 3600, math.floor(total % 3600 / 60)))
+      notesEach, per // 60, math.floor(per % 60), count, total // 3600, math.floor(total % 3600 / 60)))
   end
 end
 

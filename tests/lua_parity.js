@@ -155,6 +155,40 @@ test('long notes with dynamics on CC1: measured per CC1 value', () => {
   for (const e of p.entries.filter(e => e.pitch === 64)) ok(Math.abs(e.deviationDb - 5) < 0.6, 'key 64 at CC1 ' + e.vel + ': ' + e.deviationDb);
 });
 
+const STEEP = v => 40 * Math.log10(v / 127);
+const learntBoth = ['velocity', 'cc1'].map(dynamics => {
+  const r = measureBoth({ low: 50, high: 74, levels: [50, 90], takes: 1, dynamics, expression: true, skip: undefined }, { expression: STEEP, cc1Dynamics: dynamics === 'cc1' });
+  return r.L;
+});
+
+test('the response to CC11 is learnt, by velocity and by CC1, and kept out of the rest', () => {
+  for (const L of learntBoth) {
+    const e = L.profile.expression;
+    ok(e && e.keys === 5 && e.points.length === 5, JSON.stringify(e));
+    for (const q of e.points) ok(Math.abs(q.db - STEEP(q.value)) < 0.4, 'at ' + q.value + ': ' + q.db);
+    ok(L.stats.notes === 50 && L.profile.entries.length === 50 && L.profile.entries.every(x => x.takes === 1), 'the test notes alone: ' + L.stats.notes);
+    for (const x of L.profile.entries.filter(x => x.pitch === 64)) ok(Math.abs(x.deviationDb - 5) < 0.6, 'key 64: ' + x.deviationDb);
+  }
+  ok(!base.L.profile.expression, 'none when not asked for');
+});
+
+const legTest = { low: 50, high: 74, levels: [90], takes: 1, expression: true, legato: true };
+const leg = measureBoth(legTest, { legato: S.LEGATO, expression: STEEP });
+
+test('legato transitions are learnt as the library plays them, and as the page learns them', () => {
+  const T = leg.L.profile.legato.transitions;
+  const err = T.map(q => Math.abs(q.delayMs - S.expectedLegatoMs(q.from, q.pitch, q.vel)));
+  ok(T.length >= 60 && med(err) < 1 && max(err) < 5, T.length + ' transitions, median ' + med(err) + ', worst ' + max(err));
+  const read = (t, n) => { const s = Math.round(t * leg.audio.sampleRate), o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = leg.audio.data[s + i] || 0; return o; };
+  for (const q of leg.layout.pairs) {
+    const js = (NPVF.takeover(read, leg.audio.sampleRate, q.from, q.pitch, q.t, q.t - 0.01, q.t + 0.4).onset - q.t) * 1000;
+    const l = T.find(x => x.from === q.from && x.pitch === q.pitch && x.vel === q.vel);
+    ok(l && Math.abs(js - l.delayMs) < 0.05, q.from + ' to ' + q.pitch + ': ' + js + ' vs ' + (l && l.delayMs));
+  }
+  ok(leg.L.stats.notes === 25 && leg.L.profile.entries.length === 25 && leg.L.profile.expression.points.length === 5, 'kept apart');
+  console.log('       (Lua took ' + (leg.luaMs / 1000).toFixed(1) + ' s for ' + leg.layout.pairs.length + ' pairs and ' + leg.layout.notes.length + ' notes)');
+});
+
 console.log('Fixing');
 
 const LINE = [60, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62, 60, 64, 67, 72, 67, 64];
@@ -170,8 +204,69 @@ test('the same profile makes the same changes in Lua and JavaScript', () => {
     const l = out.changes[String(i + 1)];
     ok(l.newVel === c.newVel, 'note ' + (i + 1) + ' velocity ' + l.newVel + ' vs ' + c.newVel);
     worst = Math.max(worst, Math.abs(l.shiftMs - c.shiftMs));
+    ok(l.confidence === c.confidence && l.why === c.why, 'note ' + (i + 1) + ': ' + l.confidence + ' (' + l.why + ') vs ' + c.confidence + ' (' + c.why + ')');
   });
   ok(worst <= 1.1, 'moves differ by up to ' + worst.toFixed(2) + ' ms (the page rounds to ticks)');
+});
+
+test('Lua and JavaScript move connected notes alike', () => {
+  const prof = leg.L.profile;
+  for (const [step, len] of [[1, 1.1], [1, 1], [0.12, 0.16]]) for (const minConfidence of ['low', 'high']) {
+    const list = LINE.map((p, i) => ({ beat: 4 + i * step + Math.floor(i / 6) * 2, beats: i % 6 === 5 ? step : len * (step < 1 ? 1 : 1), pitch: p + (i % 5 === 4 ? 13 : 0), vel: [50, 90, 110][i % 3] }));
+    const jp = NPVF.plan(NPVF.fromProfile(NPVF.parseMidi(S.part(list)), prof), { minConfidence });
+    const tm = jp.result.tempo;
+    const notes = jp.changes.map((c, i) => ({ id: i + 1, t: c.note.t, tEnd: c.note.tEnd, pitch: c.note.pitch, vel: c.note.vel, chan: 0 }));
+    const out = lua('fix', file('fix.json', JSON.stringify({ notes, events: [], profiles: [prof], fallback: 1, options: { minConfidence } })));
+    jp.changes.forEach((c, i) => {
+      const l = out.changes[String(i + 1)], name = step + '/' + len + '/' + minConfidence + ' note ' + (i + 1) + ': ';
+      ok(Math.abs(l.shiftMs - c.shiftMs) <= 2.2, name + 'moved ' + l.shiftMs + ' vs ' + c.shiftMs);
+      ok(Math.abs(l.newTEnd - tm.toSec(c.newEndTick)) <= 0.0025, name + 'ends ' + l.newTEnd + ' vs ' + tm.toSec(c.newEndTick));
+      ok(l.newVel === c.newVel && l.confidence === c.confidence && l.why === c.why && !!l.connected === !!c.note.connected, name + JSON.stringify([l.newVel, l.confidence, l.why, l.connected]) + ' vs ' + JSON.stringify([c.newVel, c.confidence, c.why, c.note.connected]));
+    });
+    ok(out.counts.connected === (len === step ? 0 : jp.summary.connected) && (step > 1 || len === 1 || out.counts.connected > 10), 'connected: ' + out.counts.connected);
+    ok(/too fast to move/.test(jp.warnings.join()) === /too fast to move/.test((Array.isArray(out.warnings) ? out.warnings : []).join()), 'the same warning');
+  }
+});
+
+test('Lua and JavaScript write the same CC11, with a measured response and without', () => {
+  const flat = { points: [{ value: 25, db: -0.4 }, { value: 127, db: 0 }], keys: 5 };
+  for (const expression of [learntBoth[0].profile.expression, flat, undefined]) for (const drawn of [[], [[0, 60]], [[0, 100], [5, 70], [6.5, 20], [8, 90], [9, 3], [10, 0]]]) {
+    const prof = Object.assign({}, jsProfile, { expression });
+    const bytes = S.part(LINE.map((p, i) => ({ beat: 4 + i, beats: 0.5, pitch: p, vel: 90 })), { extra: drawn.map(([beat, v]) => ({ beat, kind: 'ch', status: 0xb0, d1: 11, d2: v })) });
+    const midi = NPVF.parseMidi(bytes), tm = NPVF.tempoMap(midi);
+    const jp = NPVF.plan(NPVF.fromProfile(midi, prof), { volumeTarget: 'cc11' });
+    const notes = jp.changes.map((c, i) => ({ id: i + 1, t: c.note.t, tEnd: c.note.tEnd, pitch: c.note.pitch, vel: c.note.vel, chan: 0 }));
+    const ccs = midi.tracks[0].events.filter(e => e.kind === 'ch' && (e.status & 0xf0) === 0xb0);
+    const events = ccs.map((e, i) => ({ id: 1000 + i, t: tm.toSec(e.tick), kind: 'cc', chan: 0, cc: 11, value: e.d2 }));
+    const out = lua('fix', file('fix.json', JSON.stringify({ notes, events, profiles: [prof], fallback: 1, options: { volume: 'cc11' } })));
+    const js = jp.changes.map(c => c.cc11), l = jp.changes.map((c, i) => { const v = out.changes[String(i + 1)].cc11; return v === undefined ? null : v; });
+    ok(JSON.stringify(js) === JSON.stringify(l), 'drawn ' + drawn.length + ': ' + js + ' vs ' + l);
+    ok(js.some(v => v !== null) === (expression !== flat), 'written unless the patch ignores it');
+    ccs.forEach((e, i) => { const a = jp.ccValues.get(e.order), b = out.ccValues[String(1000 + i)]; ok(a === b, 'the drawn value ' + e.d2 + ': ' + a + ' vs ' + b); });
+    ok(/CC11/.test(jp.warnings.join()) === /CC11/.test((Array.isArray(out.warnings) ? out.warnings : []).join()), 'the same warnings: ' + jp.warnings + ' / ' + JSON.stringify(out.warnings));
+  }
+});
+
+test('Lua and JavaScript give the same confidence, whatever the profile', () => {
+  let seed = 7;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return Math.floor(seed / 0x7fffffff * n); };
+  const entries = [], notFound = [];
+  for (let k = 48; k <= 72; k += rnd(6) ? 1 : 3) for (const v of [30, 60, 100]) {
+    entries.push({ pitch: k, vel: v, delayMs: 40 + rnd(20), deviationDb: rnd(4) - 1, spreadMs: rnd(4) ? rnd(8) : rnd(50), spreadDb: rnd(4) ? 1 : rnd(7), takes: rnd(12) ? 2 : 1, atEdge: !rnd(40) });
+    if (!rnd(10)) notFound.push({ pitch: k, vel: v });
+  }
+  const prof = { kind: 'note-position-volume-fixer/profile', version: 2, name: 'x', alignTo: 'attack', dbPerVelocity: 0.25, entries, notFound };
+  const midi = NPVF.parseMidi(S.part(Array.from({ length: 300 }, (_, i) => ({ beat: 4 + i, beats: 0.5, pitch: 46 + rnd(29), vel: 1 + rnd(127) }))));
+  for (const minConfidence of ['low', 'high']) {
+    const jp = NPVF.plan(NPVF.fromProfile(midi, prof), { minConfidence });
+    const notes = jp.changes.map((c, i) => ({ id: i + 1, t: c.note.t, tEnd: c.note.tEnd, pitch: c.note.pitch, vel: c.note.vel, chan: 0 }));
+    const out = lua('fix', file('fix.json', JSON.stringify({ notes, events: [], profiles: [prof], fallback: 1, options: { minConfidence } })));
+    jp.changes.forEach((c, i) => {
+      const l = out.changes[String(i + 1)];
+      ok(l.confidence === c.confidence && l.why === c.why && !!l.held === !!c.held && l.newVel === c.newVel, c.note.pitch + '/' + c.note.vel + ': ' + JSON.stringify([l.confidence, l.why, l.held, l.newVel, c.confidence, c.why, c.held, c.newVel]));
+    });
+    if (minConfidence === 'low') ok(Object.values(jp.summary.confidence).every(n => n > 20), 'a mixture: ' + JSON.stringify(jp.summary.confidence));
+  }
 });
 
 test('the Lua plan puts the library\'s sound on the grid', () => {

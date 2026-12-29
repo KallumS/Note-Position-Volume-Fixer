@@ -22,6 +22,8 @@ end
 
 --- The test part: { events, notes, length, options } in seconds.
 function App.layout(opts)
+  if opts.legato == "byName" then opts.legato = Maps.looksLegato(opts.articulation, opts.category) end
+  opts.articulation, opts.category = nil, nil
   opts.skip = keySet(opts.skipKeys)
   opts.skipKeys = nil
   local lay = M.testLayout(opts)
@@ -32,13 +34,14 @@ function App.layout(opts)
     table.sort(k)
     return k
   end)() or nil
-  lay.seconds = M.testSeconds(opts)
+  lay.seconds = (M.testSeconds(opts))
   return lay
 end
 
 function App.testSeconds(opts)
   opts.skip = keySet(opts.skipKeys)
-  return { seconds = M.testSeconds(opts) }
+  local seconds, notes = M.testSeconds(opts)
+  return { seconds = seconds, notes = notes }
 end
 
 --- A map file's banks and articulations, with each one described in words.
@@ -81,6 +84,7 @@ function npvf_measure(reqJson, read, fs, progress)
     local lay = req.layout
     local mo = req.measure or {}
     mo.dynamics = lay.options.dynamics
+    mo.pairs = lay.pairs
     local r = M.measure(read, fs, lay.notes, mo, progress)
     local out = { stats = r.stats, warnings = r.warnings }
     if r.stats.found >= 6 then

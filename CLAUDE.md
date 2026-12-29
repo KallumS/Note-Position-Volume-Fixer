@@ -41,7 +41,7 @@ Their main DAW is Ableton Live; Cubase and REAPER matter too.
 
 | File | What it does |
 | --- | --- |
-| `src/engine.js` | Everything that matters: MIDI read/write, WAV/AIFF decoding, the tempo map, onset and loudness measurement (`analyse`), what to change (`plan`), writing it (`applyPlan`), profiles (`learnProfile`, `fromProfile`, `profileAt`), the test MIDI (`calibrationMidi`). **No DOM** - it runs under Node for the tests. |
+| `src/engine.js` | Everything that matters: MIDI read/write, WAV/AIFF decoding, the tempo map, onset and loudness measurement (`analyse`), what to change (`plan`), writing it (`applyPlan`), checking a render of it (`verify`), profiles (`learnProfile`, `fromProfile`, `profileAt`), the test MIDI (`calibrationMidi`). **No DOM** - it runs under Node for the tests. |
 | `src/app.html` | The page's markup and CSS (house colours). `<!--ENGINE-->` and `<!--APP-->` are replaced by the build. |
 | `src/app.js` | Wiring: files in, settings, drawing, table, downloads, saved profiles (`localStorage` key `npvf.profiles`). |
 | `tools/build.js` | Inlines both scripts into `Note-Position-Volume-Fixer.html`. **Run it after any change in `src/` and commit the built file** - it is what the user opens. |
@@ -68,13 +68,13 @@ Their main DAW is Ableton Live; Cubase and REAPER matter too.
 | `tools/stage_lua.sh` | Copies the Lua the app runs into one folder: the build and `tests/bridge_test.js` both use it. |
 | `tests/bridge_test.js` | Builds the bridge with `cc` and checks it against the REAPER scripts' Lua. |
 | `.github/workflows/mac-app.yml` | `macos-15`: bridge test, `mac/build-app.sh`, `NoteFixer --self-test tests/fixtures`, the app starts, upload. |
-| `index.xml` | ReaPack index: one package, both scripts, every source pinned to a commit. New version = new `<version>` block with a new hash; never edit an old one. **The next version must add `npvf_library.lua`** (the scripts load it since 1.1 was published). |
+| `index.xml` | ReaPack index: one package, both scripts, every source pinned to a commit. New version = new `<version>` block with a new hash; never edit an old one. |
 | `tools/export_chat.py` | Turns a Claude Code session record (`~/.claude/projects/.../<session>.jsonl`) into `docs/chat/*.md`: messages and replies kept, private reasoning, tool output and email addresses left out. |
 
 ## Working in it
 
 ```sh
-npm test                      # engine, ~7 s
+npm test                      # engine, ~7 s (`node tests/run_tests.js 1/3` runs a third)
 node tools/build.js           # after any change in src/
 NODE_PATH=$(npm root -g) node tests/ui_test.js [shots-dir]   # page; Playwright is global here
 sh tools/test.sh              # everything, ~1.5 min
@@ -108,6 +108,8 @@ A fresh container has no Lua: `apt-get update && apt-get install -y lua5.4`.
   all note starts best line up with rises in the K-weighted sound. Searching
   negative lags was tried and aliases onto the previous note in regular
   rhythms (0002).
+- `analyse` tries other lags that fit nearly as well and keeps the one where
+  notes sound at their own pitches (`pitchMatch`, 0014).
 - Each note is searched only within *How far notes can differ* of that lag,
   and only up to halfway to its neighbours, so fast passages can't swap.
 - `findOnset`: steepest 10 ms rise in the window, forward to the end of the
@@ -128,14 +130,20 @@ A fresh container has no Lua: `apt-get update && apt-get install -y lua5.4`.
 
 ## Rules that are easy to break
 
-- **Keyswitches, program changes and CCs on a note's exact start tick move
-  with it**; keyswitch notes (at or below *Keyswitches at or below*) up to a
-  16th early move by the same amount. A CC1 curve elsewhere must stay put.
+- **A switch never ends up after the note it introduces** (0012):
+  keyswitches, program changes and articulation CCs up to a 16th early, or as
+  far as the note moves if that's more, move with it, but not onto the note
+  before. The page tells an articulation CC from a drawn curve with
+  `isSwitchCC`; REAPER uses the CCs in the profiles, plus 0 and 32. Other CCs
+  move only from a note's exact start, never past their own curve.
+- **CC11 corrections are added to the part's own CC11** and taken off where
+  the next note doesn't need them (0012).
 - **Notes moved before tick 0 push the whole part later by whole bars**;
   tempo, time signature and names at tick 0 stay at 0. The page says how far
   to move it back.
 - **A note moved under the same key's previous note ends that note** where
-  the moved one starts, or samplers cut it off.
+  the moved one starts, or samplers cut it off - unless the two overlapped as
+  written, which is left alone.
 - **Same-tick order on writing**: meta, then note-offs, then everything else
   in original order. Keyswitches rely on keeping their order.
 - **`tempoBpm`**: Live and Cubase play an imported MIDI file at the
@@ -143,6 +151,20 @@ A fresh container has no Lua: `apt-get update && apt-get install -y lua5.4`.
   overrides the file; the test MIDI is written at the tempo typed in.
 - Middle C is **C3** (Live and Cubase). `noteName` and the page's note
   parser agree; REAPER users see C4 for the same key.
+
+- **Legato** (0016): `LEGATO` and `takeover` in `engine.js` match
+  `npvf_measure.lua`; `legatoAt` and the connection rules match `npvf_fix.lua`.
+  A fix must neither break nor make a connection. `S.LEGATO` in the synth plays
+  true transitions: check against `S.expectedLegatoMs`.
+- **CC11's response** (0015): `EXPRESSION` in `engine.js` and
+  `npvf_measure.lua` hold the same test. Its notes play loudest first, end at
+  127, and never count as test notes. `cc11Change` is dB with a measured
+  curve, steps without.
+- **Verifying** (0014): `verify` must never use the estimates to measure,
+  only to compare. Loudness is judged against the velocity first written.
+- **Confidence** (0013): `CONFIDENCE` in `engine.js` and `MS`/`DB` in
+  `npvf_fix.lua` hold the same limits; the parity test compares ratings and
+  reasons. Notes held back must be left exactly as written, chords whole.
 
 ## REAPER rules that are easy to break
 
@@ -155,7 +177,8 @@ A fresh container has no Lua: `apt-get update && apt-get install -y lua5.4`.
 - **Which articulation a note plays** (`F.plan`, 0009): keys held on are a
   set; a new key turns off only keys no articulation combines it with;
   velocity tells keys apart where articulations differ by it; most specific
-  wins, then latest; a Reaticulate program chooses directly.
+  wins, then latest; a Reaticulate program chooses directly. All of it per
+  MIDI channel.
 - **Real maps aren't committed** (they're others' work). Fixtures are
   written by hand in the real layout; `test_maps.lua <folder>` checks a
   folder of real ones (Kabraxist/Expression-2-Reaticulate's sources,

@@ -17,3 +17,8 @@ replaced it.
 | [0009](0009-import-articulation-maps.md) | Import articulation maps; articulations are combinations of outputs |
 | [0010](0010-keep-everything-the-test-finds.md) | Keep everything the test finds |
 | [0011](0011-a-mac-app-that-hosts-the-instruments.md) | A Mac app that hosts the instruments, measuring with the same Lua |
+| [0012](0012-keep-the-switches-and-the-expression.md) | Keep switches ahead of their notes, and add to the expression already there |
+| [0013](0013-rate-every-correction.md) | Rate every correction high, medium or low |
+| [0014](0014-verify-from-a-new-render.md) | Verify a correction from a new render |
+| [0015](0015-learn-the-response-to-cc11.md) | Learn each patch's response to CC11 |
+| [0016](0016-measure-real-legato.md) | Measure real legato transitions |

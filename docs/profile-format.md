@@ -58,7 +58,7 @@ off the keys no articulation combines it with.
 | Field | Meaning |
 | --- | --- |
 | `dynamics` | `"velocity"`: levels are velocities. `"cc1"`: levels are CC1 values, velocity held at `test.velocity` - for long notes on the mod wheel. |
-| `test` | The test part: `low`, `high` (keys), `levels`, `takes`, `spacing` (s between notes), `noteLength` (s), `lead` (s before the first note), `velocity`, `cc1`, `keyswitchKeysSkipped` (the instrument's keyswitch keys, never played as test notes). |
+| `test` | The test part: `low`, `high` (keys), `levels`, `takes`, `spacing` (s between notes), `noteLength` (s), `lead` (s before the first note), `velocity`, `cc1`, `expression` and `legato` (whether CC11 and connected notes were tested too), `keyswitchKeysSkipped` (the instrument's keyswitch keys, never played as test notes). |
 | `alignTo`, `attackDb`, `startDb` | What `delayMs` lines up: `"attack"`, the point `attackDb` (12) dB below the note's peak, or `"start"`, `startDb` (30) dB below it. |
 
 ### What was found
@@ -69,6 +69,8 @@ off the keys no articulation combines it with.
 | `silentKeys` | Keys played that never sounded: outside the patch's range, or silent there. |
 | `notFound` | Each `{ pitch, vel }` (vel = the level) not heard. |
 | `dbPerVelocity` | How much louder one velocity step makes a note, fitted over the whole test. Missing for CC1 profiles. |
+| `expression` | How the patch answers CC11: `{ "points": [{ "value": 25, "db": -28.2 }, …, { "value": 127, "db": 0 }], "keys": 5 }`. `db` is the level against CC11 127, the median of the `keys` heard. Values too quiet to hear are left out. A gap under 3 dB from first to last means it doesn't react. Missing when not measured. Since scripts 1.2. |
+| `legato` | How late connected notes are: `{ "transitions": [{ "from": 60, "pitch": 64, "vel": 100, "delayMs": 142.1, "spreadMs": 3.2, "takes": 2 }, …], "heldMs": 700, "overlapMs": 60 }`. `delayMs` is when the new note takes over from the old, halfway through the crossover, after its note-on. `heldMs` is how long the first note was held. Missing when not measured, or when fewer than four were heard. Since scripts 1.2. |
 | `summary.medianMs`, `minMs`, `maxMs` | The delay over every key and level. |
 | `summary.roundRobinSpreadMs` | The median spread between takes of the same note: how much round robins differ. |
 | `summary.byLevel` | `[{ "level": 30, "delayMs": 112.5 }, …]`: soft notes usually speak later. |
@@ -87,6 +89,8 @@ Sorted by `pitch`, then `vel`.
 | `peakMs` | When the attack is done: within 1 dB of its peak. Less exact than the others (±3 ms) where the top of the attack ripples. `peakMs - startMs` is the attack's length. |
 | `takesMs` | Each take's `delayMs`, in the order played. Their spread is the round robins'. |
 | `takes`, `spreadMs` | How many takes were heard, and the gap between the earliest and latest. |
+| `spreadDb` | The gap in loudness between the quietest and loudest take. Since scripts 1.2. |
+| `atEdge` | `true` if a take was found at the very edge of where it was looked for, so probably wrong. Left out otherwise. Since scripts 1.2. |
 | `loudDb` | The loudest 50 ms from the attack (K-weighted dB). |
 | `deviationDb` | How much louder (+) or quieter (−) than expected from its level and key - what the fix evens out. |
 

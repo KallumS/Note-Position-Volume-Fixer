@@ -226,8 +226,9 @@ final class Store: ObservableObject {
   func estimate() -> String {
     guard case .success(let o) = testOptions(), let bridge else { return "" }
     let count = jobs().reduce(0) { $0 + $1.1.count }
-    let per = (try? bridge.call("testSeconds", ["low": o.low, "high": o.high, "levels": o.levels, "takes": o.takes]))?["seconds"] as? Double ?? 0
-    let notes = (o.high - o.low + 1) * o.levels.count * o.takes
+    let test = try? bridge.call("testSeconds", ["low": o.low, "high": o.high, "levels": o.levels, "takes": o.takes, "expression": true])
+    let per = (test?["seconds"] as? NSNumber)?.doubleValue ?? 0
+    let notes = (test?["notes"] as? NSNumber)?.intValue ?? 0
     let total = per * Double(count)
     return String(format: "Each articulation plays %d notes, %d:%02d of audio. %d to measure: %d h %02d min of audio, played faster than real time.",
                   notes, Int(per) / 60, Int(per) % 60, count, Int(total) / 3600, Int(total) % 3600 / 60)
@@ -285,7 +286,9 @@ final class Store: ObservableObject {
         let label = inst.name + (art.map { " - " + $0.name } ?? "")
         let cc1 = (art?.dynamics ?? 1) == 2
         var layoutArgs: [String: Any] = ["low": opts.low, "high": opts.high, "levels": opts.levels, "takes": opts.takes,
-                                         "skipKeys": keyswitchKeys(inst), "dynamics": cc1 ? "cc1" : "velocity"]
+                                         "skipKeys": keyswitchKeys(inst), "dynamics": cc1 ? "cc1" : "velocity", "expression": true]
+        layoutArgs["legato"] = "byName" // connected notes too, for articulations (or instruments) named legato
+        layoutArgs["articulation"] = art.map { $0.name.isEmpty ? inst.name : $0.name } ?? inst.name
         if let art {
           layoutArgs["send"] = (try? Bridge.object(art.send)) ?? []
           if let ch = art.channel { layoutArgs["outChannel"] = ch }

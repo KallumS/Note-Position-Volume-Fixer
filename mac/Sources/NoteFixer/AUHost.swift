@@ -79,6 +79,7 @@ enum AUHost {
     let engine = AVAudioEngine()
     engine.attach(unit)
     defer {
+      setOffline(unit, false)
       engine.stop()
       engine.disconnectNodeOutput(unit)
       engine.detach(unit)
@@ -112,8 +113,21 @@ enum AUHost {
         midi(AUEventSampleTimeImmediate + AUEventSampleTime(offset), 0, bytes.count, &bytes)
         next += 1
       }
-      let status = try engine.renderOffline(AVAudioFrameCount(n), to: buffer)
-      if status == .error { throw BridgeError(message: "The instrument stopped rendering.") }
+      // A plug-in can be busy for a moment: wait and ask for the same stretch again (its events are already
+      // queued). A stretch that never comes, or comes short, ends the test - silence there would be measured
+      // as if the instrument had played it.
+      var status = try engine.renderOffline(AVAudioFrameCount(n), to: buffer)
+      var tries = 0
+      while status == .cannotDoInCurrentContext && tries < 200 {
+        if let progress, progress(Double(frame) / Double(total)) { throw CancellationError() }
+        Thread.sleep(forTimeInterval: 0.01)
+        status = try engine.renderOffline(AVAudioFrameCount(n), to: buffer)
+        tries += 1
+      }
+      guard status == .success, Int(buffer.frameLength) == n else {
+        throw BridgeError(message: String(format: "The instrument stopped rendering %.1f s into the test, so nothing was measured. Try again, with more seconds to load samples.",
+                                          Double(frame) / sampleRate))
+      }
       let got = Int(buffer.frameLength)
       if let data = buffer.floatChannelData {
         let chans = Int(buffer.format.channelCount)
@@ -123,13 +137,11 @@ enum AUHost {
           out.append(s / Float(chans))
         }
       }
-      if got == 0 { out.append(contentsOf: [Float](repeating: 0, count: n)) }
       frame += n
       chunks += 1
       // now and then (every couple of seconds of audio), say how far, and stop if asked
       if chunks % 200 == 0, let progress, progress(Double(frame) / Double(total)) { throw CancellationError() }
     }
-    setOffline(unit, false)
     return latency > 0 ? Array(out.dropFirst(latency)) : out
   }
 }

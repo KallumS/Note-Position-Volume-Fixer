@@ -98,7 +98,7 @@ test("articulations and the test are set up from the window", function()
   G.set("Lowest key", "C3"); G.set("Highest key", "B3"); G.set("Levels", "50, 110"); G.set("Takes", 1)
   G.set("Seconds to load samples", 2)
   P.frames(1); P.frames(1)
-  ok(texts(G):find("Each articulation plays 24 notes"), texts(G))
+  ok(texts(G):find("Each articulation plays 49 notes"), "24, and 25 for expression: " .. texts(G))
   ok(texts(G):find("2 to measure"), "two articulations to measure")
   checkLook(G, "set up")
 end)
@@ -117,6 +117,7 @@ test("Measure All plays each articulation on a new track and saves profiles", fu
   ok(all:find("Waiting longer and trying again"), "the first render came too early and was tried again")
   ok(all:find("Fake Strings %- Staccato: 24 of 24 notes"), all)
   ok(all:find("Keys 1.5 dB or more off: E3"), "names the loud key")
+  ok(all:find("CC11 changes its loudness by 28 dB from 25 to 127"), all)
   checkLook(G, "after the run")
 end)
 
@@ -129,6 +130,10 @@ test("the profiles say what they are", function()
   ok(stac.switch.type == "keyswitch" and stac.switch.value == 12 and stac.dynamics == "velocity", "staccato by C-1, velocity")
   ok(long.switch.value == 13 and long.dynamics == "cc1" and long.dbPerVelocity == nil, "long by C#-1, CC1")
   ok(#stac.entries == 24 and #long.entries == 24)
+  for _, p in ipairs({ stac, long }) do
+    ok(p.expression and #p.expression.points == 5 and p.expression.keys == 5, p.name .. " learnt CC11")
+    near(p.expression.points[2].db, 40 * math.log(50 / 127, 10), 0.4, "at CC11 50")
+  end
 end)
 
 test("each articulation's own delays: the long one 40 ms later, the loud key found in both", function()
@@ -149,6 +154,21 @@ test("REAPER is left as it was", function()
   for _, r in ipairs(P.renders) do ok(r.effectsOn[1] == true and r.effectsOn[2] == false, "reverb off, instrument on") end
   ok(P.lastChunk and not P.lastChunk:find("11111111-2222", 1, true), "the copy's effects have new IDs")
   ok(P.lastChunk:find("ZmFrZXN0YXRl", 1, true), "the patch's state went to the new track")
+end)
+
+test("legato: connected notes are measured when asked for, or by name", function()
+  ok(not stac.legato and not long.legato, "not for these names")
+  G.set("Skip ones already measured", false); G.set("arts/2/##n", "Legato"); G.set("Highest key", "F3"); P.frames(1)
+  P.now = P.now + 3; P.frames(1); P.frames(1)
+  ok(texts(G):find("1 of them also plays connected notes"), texts(G))
+  G.click("Measure All")
+  P.frames(900, function() return texts(G):find("Done. 2 profiles saved") and not texts(G):find("Stop: ") end)
+  local leg = J.decode(io.open(folder .. "Fake Strings - Legato.json"):read("a"))
+  ok(leg.legato and #leg.legato.transitions >= 20, "transitions saved")
+  ok(texts(G):find("Connected notes %d+ to %d+ ms late"), texts(G))
+  checkLook(G, "with legato")
+  os.remove(folder .. "Fake Strings - Legato.json")
+  G.set("Skip ones already measured", true); G.set("arts/2/##n", "Long"); G.set("Highest key", "B3"); P.now = P.now + 3; P.frames(2)
 end)
 
 test("measured ones are skipped next time", function()
@@ -278,6 +298,26 @@ test("the item grows to the left to hold a note moved before it, and nothing els
   ok(item.pos + ks1.sp / 1920 < 10.0 - 0.05, "and so did C-1")
 end)
 
+test("High only leaves unsure notes alone and selects them", function()
+  local R = dofile(REPO .. "reaper/npvf_reaper.lua").init(J)
+  local function e(p, spread) return { pitch = p, vel = 90, delayMs = 50, deviationDb = 0, spreadMs = spread, spreadDb = 0, takes = 2 } end
+  R.saveProfile({ kind = "note-position-volume-fixer/profile", version = 2, name = "Winds", instrument = "Winds", dynamics = "velocity", entries = { e(60, 2), e(62, 40) } })
+  G2.click("Reload Profiles"); P.frames(1); P.frames(1)
+  local it = P.item(P.track("Winds"), 40, 4)
+  for i, p in ipairs({ 60, 62 }) do P.api.MIDI_InsertNote(it.take, true, false, i * 960, i * 960 + 480, 0, p, 90, true) end
+  item.selected, it.selected = false, true
+  P.frames(2)
+  G2.click("trust/3/High only"); P.frames(1); P.frames(1)
+  checkLook(G2, "fix window, high only")
+  G2.click("Fix Selected Items"); P.frames(1); P.frames(1)
+  ok(texts(G2):find("Confidence: 1 high, 0 medium, 1 low. 1 note was left alone for you to check", 1, true), texts(G2))
+  local a, b = it.take.notes[1], it.take.notes[2]
+  near(a.sp, 960 - 96, 0.01, "the sure one moved"); ok(b.sp == 1920, "the unsure one didn't")
+  ok(a.sel == false and b.sel == true, "and is the one selected")
+  G2.click("trust/1/Any"); P.frames(1)
+  it.selected = false
+end)
+
 test("a track with no instrument chosen is left alone and named", function()
   local other = P.track("Brass")
   local it = P.item(other, 20, 2)
@@ -287,6 +327,40 @@ test("a track with no instrument chosen is left alone and named", function()
   G2.click("Fix Selected Items"); P.frames(1); P.frames(1)
   ok(texts(G2):find("Left alone, with no instrument chosen: Brass"), texts(G2))
   ok(it.take.notes[1].sp == 0, "untouched")
+end)
+
+test("expression drawn in REAPER keeps its shape around a corrected note", function()
+  local R = dofile(REPO .. "reaper/npvf_reaper.lua").init(J)
+  local it = P.item(P.track("Expression"), 30, 4)
+  local take = it.take
+  P.api.MIDI_InsertNote(take, false, false, 1920, 2880, 0, 64, 90, true)
+  P.api.MIDI_InsertCC(take, false, false, 0, 0xB0, 0, 11, 40)
+  P.api.MIDI_InsertCC(take, false, false, 3840, 0xB0, 0, 11, 80)
+  P.api.MIDI_SetCCShape(take, 0, 1, 0, true)
+  local p = { name = "Loud", entries = { { pitch = 64, vel = 90, delayMs = 0, deviationDb = 3 } }, dbPerVelocity = 0.25 }
+  local notes, events = R.readTake(take, 0)
+  R.writeTake(it, take, notes, events, F.plan(notes, events, { p }, p, { volume = "cc11" }))
+  local got = {}
+  for _, c in ipairs(take.ccs) do got[#got + 1] = string.format("%d:%d/%d", c.ppq, c.m3, c.shape or 0) end
+  ok(table.concat(got, " ") == "0:40/1 1918:60/0 1919:50/1 3839:80/0 3840:80/0" or table.concat(got, " ") == "0:40/1 1918:60/0 1919:50/1 3840:80/0", table.concat(got, " "))
+end)
+
+test("a save that fails keeps the profile that was there", function()
+  local R = dofile(REPO .. "reaper/npvf_reaper.lua").init(J)
+  local p = tmp .. "/keep.json"
+  ok(R.writeFile(p, "old") and R.writeFile(p, "new") and R.readFile(p) == "new", "saves over")
+  local rename = os.rename
+  os.rename = function(a, b) if a:match("%.part$") then return nil, "disk trouble" end return rename(a, b) end
+  local saved, why = R.writeFile(p, "newer")
+  os.rename = rename
+  ok(not saved and why == "disk trouble", "says why")
+  ok(R.readFile(p) == "new", "the old one is still there")
+  ok(not exists(p .. ".part") and not exists(p .. ".old"), "nothing left lying about")
+  -- Windows: a rename onto a file that exists is refused
+  os.rename = function(a, b) if exists(b) then return nil, "File exists" end return rename(a, b) end
+  saved = R.writeFile(p, "newest")
+  os.rename = rename
+  ok(saved and R.readFile(p) == "newest" and not exists(p .. ".old"), "saves over on Windows too")
 end)
 
 os.execute('rm -rf "' .. tmp .. '"')

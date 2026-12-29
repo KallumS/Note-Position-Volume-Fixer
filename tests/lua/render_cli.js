@@ -35,7 +35,7 @@ if (!inp.silent) {
     }
     events.push({ tick: tick(inp.length), kind: 'meta', type: 0x2f, data: new Uint8Array(0), order: order++ });
     const midi = NPVF.writeMidi({ format: 0, division: ppq, tracks: [{ events }] });
-    const a = S.render(midi, { lib, cc1Dynamics: !!art.cc1Dynamics, noiseDb: -200 });
+    const a = S.render(midi, { lib, cc1Dynamics: !!art.cc1Dynamics, noiseDb: -200, legato: S.LEGATO, expression: v => 40 * Math.log10(v / 127) });
     for (let i = 0; i < Math.min(out.length, a.data.length); i++) out[i] += a.data[i];
   }
 }

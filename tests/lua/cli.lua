@@ -55,6 +55,7 @@ elseif cmd == "measure" then
   end
   local mo = o.measure or {}
   mo.dynamics = lay.options.dynamics
+  mo.pairs = lay.pairs
   local res = M.measure(read, fs, lay.notes, mo)
   local prof = assert(M.learnProfile(res, o.meta))
   io.write(J.encode({ profile = prof, stats = res.stats }))
@@ -65,7 +66,7 @@ elseif cmd == "fix" then
   for id, c in pairs(plan.changes) do out[tostring(id)] = c end
   local moves = J.object({})
   for id, m in pairs(plan.moves) do moves[tostring(id)] = m end
-  io.write(J.encode({ changes = out, moves = moves, counts = plan.counts, warnings = plan.warnings, minT = plan.minT }))
+  io.write(J.encode({ changes = out, moves = moves, cc11 = J.array and J.array(plan.cc11) or plan.cc11, ccValues = (function() local t = J.object({}); for id, v in pairs(plan.ccValues) do t[tostring(id)] = v end; return t end)(), counts = plan.counts, warnings = plan.warnings, minT = plan.minT }))
 else
   io.stderr:write("usage: cli.lua layout|measure|fix ...\n")
   os.exit(2)

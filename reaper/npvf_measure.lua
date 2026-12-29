@@ -319,10 +319,175 @@ M.TEST_DEFAULTS = {
   send = nil,                  -- outputs that choose the articulation: { kind = "note"|"cc"|"program", ... } (npvf_maps.lua)
   outChannel = nil,            -- 1-16: the articulation is played on this channel
   switch = nil,                -- before 1.1: { type = "keyswitch"|"cc"|"program"|"channel", value = n, cc = n }
+  expression = false,          -- then also play a few keys at falling CC11 values (learnExpression)
+  legato = false,              -- then also play connected pairs of notes (learnLegato)
   skip = nil,                  -- { [pitch] = true }: keys never played (the instrument's keyswitches)
 }
 
 --- What to play: events and the notes to measure, in seconds. Notes on a key go up the range, then the next level.
+--[[ The response to CC11 (engine.js EXPRESSION, learnExpression): a few keys spread over the range, since
+     part of it may be silent, at each value, loudest first. Turned up, CC11 would swell the last note's
+     tail into what looks like a new note. ]]
+M.EXPRESSION = { values = { 127, 100, 75, 50, 25 }, keys = { 0.1, 0.3, 0.5, 0.7, 0.9 }, reactsDb = 3 }
+
+local function expressionKeys(o)
+  local keys, seen = {}, {}
+  for _, f in ipairs(M.EXPRESSION.keys) do
+    local p = round(o.low + f * (o.high - o.low))
+    while o.skip and o.skip[p] and p < o.high do p = p + 1 end
+    if not seen[p] and not (o.skip and o.skip[p]) then seen[p] = true; keys[#keys + 1] = p end
+  end
+  return keys
+end
+
+--[[ Legato (engine.js LEGATO, takeover, learnLegato): pairs of notes, the second begun just before the first
+     ends. No octaves: an octave up has no harmonic of its own to be told by. ]]
+M.LEGATO = { keys = { 0.1, 0.3, 0.5, 0.7, 0.9 }, intervals = { 1, -1, 2, -2, 4, -4, 7, -7, 10, -10 }, velocities = { 40, 100 }, held = 0.7, overlap = 0.06, rest = 0.8 }
+
+local function legatoPairs(o)
+  local pairs_, seen = {}, {}
+  local function free(p) return p >= o.low and p <= o.high and not (o.skip and o.skip[p]) end
+  for _, f in ipairs(M.LEGATO.keys) do
+    local from = round(o.low + f * (o.high - o.low))
+    while from < o.high and not free(from) do from = from + 1 end
+    if not seen[from] and free(from) then
+      seen[from] = true
+      for _, d in ipairs(M.LEGATO.intervals) do if free(from + d) then pairs_[#pairs_ + 1] = { from = from, to = from + d } end end
+    end
+  end
+  return pairs_
+end
+
+--- When a connected note takes over from the one before it: the middle of the crossover, followed on the
+--- harmonics the two don't share. Returns nil, or onset, riseDb, atEdge. (engine.js takeover)
+function M.takeover(read, fs, from, to, on, a, b)
+  local f0, g0 = 440 * 2 ^ ((to - 69) / 12), 440 * 2 ^ ((from - 69) / 12)
+  local bands, widest = {}, 0
+  for h = 1, 16 do
+    local fc = h * f0
+    if fc > min(8000, fs * 0.45) then break end
+    local gap = abs(max(1, round(fc / g0)) * g0 - fc)
+    bands[#bands + 1] = { fc = fc, gap = gap }
+    widest = max(widest, gap)
+  end
+  local need = min(60, 0.6 * widest)
+  if need < 5 then return nil end
+  local use = {}
+  for _, q in ipairs(bands) do if q.gap >= need and #use < 6 then use[#use + 1] = q end end
+  local blk = max(1, round(fs / 1000))
+  local hop = blk / fs
+  local w = max(1, round(max(0.006, 1 / need) / hop))
+  local t0 = min(a, on - 0.1) - (w + 1) * hop
+  local frames = math.ceil((b + 0.2 + (w + 1) * hop - t0) / hop)
+  local x = read(t0, frames * blk)
+  local win = {}
+  for i = -w, w do win[i] = 0.5 + 0.5 * cos(pi * i / (w + 1)) end
+  local lv = {}
+  for k = 0, frames - 1 do lv[k] = 0 end
+  for _, q in ipairs(use) do
+    local re, im, dw = {}, {}, 2 * pi * q.fc / fs
+    local c1, s1 = cos(dw), sin(dw)
+    for k = 0, frames - 1 do
+      local at = k * blk
+      local c, s, r, m = cos(dw * at), sin(dw * at), 0, 0
+      for i = 1, blk do
+        local v = x[at + i]
+        r, m = r + v * c, m - v * s
+        c, s = c * c1 - s * s1, s * c1 + c * s1
+      end
+      re[k], im[k] = r, m
+    end
+    for k = w, frames - w - 1 do
+      local r, m = 0, 0
+      for i = -w, w do local g = win[i]; r = r + g * re[k + i]; m = m + g * im[k + i] end
+      lv[k] = lv[k] + r * r + m * m
+    end
+  end
+  for k = 0, frames - 1 do lv[k] = lv[k] ^ 0.5 end
+  local function fr(t) return max(w, min(frames - w - 1, round((t - t0) / hop - 0.5))) end
+  local ka, kb = fr(a), fr(b)
+  local ks, best = ka, -math.huge
+  for k = ka, kb do
+    local r = lv[min(frames - w - 1, k + 5)] - lv[max(w, k - 5)]
+    if r > best then best, ks = r, k end
+  end
+  local before = {}
+  for k = fr(on - 0.1), fr(on) do before[#before + 1] = lv[k] end
+  local base, top = median(before), 0
+  for k = ks, fr(t0 + (ks + 0.5) * hop + 0.15) do top = max(top, lv[k]) end
+  local mid, k = (base + top) / 2, ks
+  while k < frames - w - 1 and lv[k] < mid do k = k + 1 end
+  while k > w and lv[k - 1] >= mid do k = k - 1 end
+  local f = k > w and lv[k] > lv[k - 1] and (mid - lv[k - 1]) / (lv[k] - lv[k - 1]) or 1
+  return t0 + (k - 1 + f + 0.5) * hop, 20 * log(top / max(base, 1e-12)) / log(10), k <= ka + 1 or k >= kb - 1
+end
+
+--- One pair of the test, measured. The first note must have sounded, or the second joined nothing.
+local function measurePair(read, fs, q, o)
+  local onset, rise, edge = M.takeover(read, fs, q.from, q.pitch, q.t, q.t - 0.01, q.t + o.maxDelayMs / 1000)
+  local r = { from = q.from, pitch = q.pitch, vel = q.vel, found = false }
+  if not onset then return r end
+  local function level(t)
+    local n = round(0.05 * fs)
+    local x, sum = read(t, n), 0
+    for i = 1, n do sum = sum + x[i] * x[i] end
+    return sum / n
+  end
+  r.found = rise >= 10 and not edge and level(q.t - 0.06) > 10 * level(q.fromT - 0.055)
+  r.delay = onset - q.t
+  return r
+end
+
+function M.learnLegato(rows)
+  local groups, order = {}, {}
+  for _, r in ipairs(rows) do
+    if r.found then
+      local k = r.from .. ":" .. r.pitch .. ":" .. r.vel
+      if not groups[k] then groups[k] = {}; order[#order + 1] = k end
+      table.insert(groups[k], r)
+    end
+  end
+  local list = {}
+  for _, k in ipairs(order) do
+    local g, d = groups[k], {}
+    local lo, hi = math.huge, -math.huge
+    for i, r in ipairs(g) do d[i] = r.delay; lo = min(lo, r.delay); hi = max(hi, r.delay) end
+    list[#list + 1] = { from = g[1].from, pitch = g[1].pitch, vel = g[1].vel, takes = #g,
+      delayMs = floor(median(d) * 100000 + 0.5) / 100, spreadMs = floor((hi - lo) * 100000 + 0.5) / 100 }
+  end
+  if #list < 4 then return nil end
+  table.sort(list, function(a, b)
+    if a.from ~= b.from then return a.from < b.from end
+    if a.pitch ~= b.pitch then return a.pitch < b.pitch end
+    return a.vel < b.vel
+  end)
+  return { transitions = list, heldMs = M.LEGATO.held * 1000, overlapMs = M.LEGATO.overlap * 1000 }
+end
+
+function M.learnExpression(rows)
+  local byKey, order = {}, {}
+  for _, r in ipairs(rows) do
+    if r.found and r.loudDb > -math.huge then
+      if not byKey[r.pitch] then byKey[r.pitch] = {}; order[#order + 1] = r.pitch end
+      local k = byKey[r.pitch]
+      k[r.cc11] = k[r.cc11] or {}
+      table.insert(k[r.cc11], r.loudDb)
+    end
+  end
+  local keys = {}
+  for _, p in ipairs(order) do if byKey[p][127] then keys[#keys + 1] = byKey[p] end end
+  local points, above = {}, 0
+  for _, value in ipairs(M.EXPRESSION.values) do
+    local d = {}
+    for _, k in ipairs(keys) do if k[value] then d[#d + 1] = median(k[value]) - median(k[127]) end end
+    if #d > 0 and #d >= #keys / 2 then -- else too quiet to hear
+      above = min(above, median(d)) -- never louder than at a higher value: that would be chance
+      table.insert(points, 1, { value = value, db = floor(above * 100 + 0.5) / 100 })
+    end
+  end
+  if #points >= 2 then return { points = points, keys = #keys } end
+end
+
 function M.testLayout(opts)
   local o = {}
   for k, v in pairs(M.TEST_DEFAULTS) do o[k] = v end
@@ -347,6 +512,7 @@ function M.testLayout(opts)
     elseif out.kind == "program" then ev[#ev + 1] = { t = t, kind = "program", chan = chan, value = out.value } end
   end
   if o.dynamics ~= "cc1" then ev[#ev + 1] = { t = o.lead / 4, kind = "cc", chan = chan, cc = 1, value = o.cc1 } end
+  if o.expression then ev[#ev + 1] = { t = o.lead / 4, kind = "cc", chan = chan, cc = 11, value = 127 } end
   local t = o.lead
   for _, level in ipairs(o.levels) do
     for p = o.low, o.high do
@@ -362,7 +528,44 @@ function M.testLayout(opts)
       end
     end
   end
-  return { events = ev, notes = notes, length = t + 1.5, options = o }
+  if o.expression then
+    local ahead = min(0.25, o.spacing / 4)
+    local level = o.levels[floor(#o.levels / 2) + 1]
+    local vel = level
+    if o.dynamics == "cc1" then
+      vel = o.velocity
+      ev[#ev + 1] = { t = t - ahead, kind = "cc", chan = chan, cc = 1, value = level }
+    end
+    for _, value in ipairs(M.EXPRESSION.values) do
+      ev[#ev + 1] = { t = t - ahead, kind = "cc", chan = chan, cc = 11, value = value }
+      for _, p in ipairs(expressionKeys(o)) do
+        for _ = 1, o.takes do
+          ev[#ev + 1] = { t = t, kind = "note", chan = chan, pitch = p, vel = vel, len = o.noteLength }
+          notes[#notes + 1] = { t = t, tEnd = t + o.noteLength, pitch = p, vel = vel, level = level, cc11 = value }
+          t = t + o.spacing
+        end
+      end
+    end
+    ev[#ev + 1] = { t = t + 1, kind = "cc", chan = chan, cc = 11, value = 127 } -- for the next articulation
+  end
+  local joined
+  if o.legato then
+    joined = {}
+    local g = M.LEGATO
+    t = t + 1.5
+    if o.dynamics == "cc1" then ev[#ev + 1] = { t = t - 0.25, kind = "cc", chan = chan, cc = 1, value = o.levels[floor(#o.levels / 2) + 1] } end
+    for _, v in ipairs(g.velocities) do
+      for _, q in ipairs(legatoPairs(o)) do
+        for _ = 1, o.takes do
+          ev[#ev + 1] = { t = t, kind = "note", chan = chan, pitch = q.from, vel = v, len = g.held + g.overlap }
+          ev[#ev + 1] = { t = t + g.held, kind = "note", chan = chan, pitch = q.to, vel = v, len = g.held }
+          joined[#joined + 1] = { fromT = t, t = t + g.held, from = q.from, pitch = q.to, vel = v }
+          t = t + 2 * g.held + g.rest
+        end
+      end
+    end
+  end
+  return { events = ev, notes = notes, pairs = joined, length = t + 1.5, options = o }
 end
 
 function M.testSeconds(opts)
@@ -371,7 +574,13 @@ function M.testSeconds(opts)
   for k, v in pairs(opts or {}) do o[k] = v end
   local keys = 0
   for p = o.low, o.high do if not (o.skip and o.skip[p]) then keys = keys + 1 end end
-  return o.lead + keys * #o.levels * o.takes * o.spacing + 1.5
+  local n = (keys * #o.levels + (o.expression and #expressionKeys(o) * #M.EXPRESSION.values or 0)) * o.takes
+  local sec = o.lead + n * o.spacing + 1.5
+  if o.legato then
+    local pairs_ = #legatoPairs(o) * #M.LEGATO.velocities * o.takes
+    n, sec = n + 2 * pairs_, sec + 1.5 + pairs_ * (2 * M.LEGATO.held + M.LEGATO.rest)
+  end
+  return sec, n
 end
 
 local function measureNote(read, fs, note, nextT, o, whole)
@@ -420,12 +629,16 @@ end
      seconds into the render (zeros outside it). `yield`, if given, is called
      after each note with (done, total) - the window passes coroutine.yield so
      REAPER stays responsive.
-     Returns { notes, stats, model, warnings }. ]]
+     `opts.pairs`: the layout's connected pairs, if it has them.
+     Returns { notes, expression, legato, stats, model, warnings }. ]]
 function M.measure(read, fs, notes, opts, yield)
   local o = {}
   for k, v in pairs(M.DEFAULTS) do o[k] = v end
   for k, v in pairs(opts or {}) do o[k] = v end
-  local total = #notes
+  local joined, legato = o.pairs or {}, {}
+  o.pairs = nil
+  local all = #notes
+  local total = all + #joined
   local results = {}
   local function pass(whole)
     for i, nt in ipairs(notes) do
@@ -438,17 +651,18 @@ function M.measure(read, fs, notes, opts, yield)
   end
   pass(o.method == "whole")
   if o.method == "auto" then
-    local found, shares = 0, {}
-    for _, r in ipairs(results) do
-      if r.found then found = found + 1; shares[#shares + 1] = r.harmonicShareDb end
+    local found, shares, main = 0, {}, 0
+    for i, r in ipairs(results) do
+      if not notes[i].cc11 then main = main + 1 end
+      if r.found and not notes[i].cc11 then found = found + 1; shares[#shares + 1] = r.harmonicShareDb end
     end
     local share = median(shares)
-    if found < #notes / 2 or share < -12 then
+    if found < main / 2 or share < -12 then
       local keep = results
       results = {}
       pass(true)
       local again = 0
-      for _, r in ipairs(results) do if r.found then again = again + 1 end end
+      for i, r in ipairs(results) do if r.found and not notes[i].cc11 then again = again + 1 end end
       if not (share < -12 or again > found) then results = keep end
     end
   end
@@ -465,6 +679,21 @@ function M.measure(read, fs, notes, opts, yield)
     end
   end
   for _, r in ipairs(results) do r._env = nil end
+
+  for i, q in ipairs(joined) do
+    legato[i] = measurePair(read, fs, q, o)
+    if yield then yield(all + i, total) end
+  end
+
+  -- the expression test's notes tell of CC11 only, and are kept apart
+  local expression, kept, keptNotes = {}, {}, {}
+  for i, r in ipairs(results) do
+    if notes[i].cc11 then
+      r.pitch, r.cc11 = notes[i].pitch, notes[i].cc11
+      expression[#expression + 1] = r
+    else kept[#kept + 1] = r; keptNotes[#keptNotes + 1] = notes[i] end
+  end
+  results, notes = kept, keptNotes
 
   -- expected loudness from the level and the key
   local found = {}
@@ -525,7 +754,7 @@ function M.measure(read, fs, notes, opts, yield)
   local delays = {}
   for _, r in ipairs(found) do delays[#delays + 1] = r.delay end
   return {
-    notes = results, model = model, warnings = warnings, options = o,
+    notes = results, expression = expression, legato = legato, model = model, warnings = warnings, options = o,
     stats = {
       notes = #notes, found = #found,
       medianMs = median(delays) * 1000,
@@ -566,11 +795,14 @@ function M.learnProfile(result, meta)
     local d, l, dev, takes = {}, {}, {}, {}
     for i, r in ipairs(g) do d[i] = r.delay; l[i] = r.loudDb; dev[i] = r.deviationDb or 0; takes[i] = r2(r.delay * 1000) end
     local lo, hi = minmax(d)
+    local loudLo, loudHi = minmax(l)
+    local atEdge
+    for _, r in ipairs(g) do if r.atEdge then atEdge = true end end
     entries[#entries + 1] = {
       pitch = g[1].pitch, vel = g[1].level,
       delayMs = r2(median(d) * 1000), startMs = ms(g, "startDelay"), attackMs = ms(g, "attackDelay"), peakMs = ms(g, "peakDelay"),
       loudDb = r2(median(l)), deviationDb = r2(median(dev)),
-      spreadMs = r2((hi - lo) * 1000), takes = #g, takesMs = takes,
+      spreadMs = r2((hi - lo) * 1000), spreadDb = r2(loudHi - loudLo), takes = #g, takesMs = takes, atEdge = atEdge,
     }
   end
   table.sort(entries, function(a, b) return a.pitch < b.pitch or (a.pitch == b.pitch and a.vel < b.vel) end)
@@ -627,6 +859,8 @@ function M.learnProfile(result, meta)
     alignTo = result.options.alignTo, attackDb = result.options.attackDb, startDb = result.options.startDb,
     test = meta.test,
     dbPerVelocity = result.model.dbPerVelocity,
+    expression = M.learnExpression(result.expression or {}),
+    legato = M.learnLegato(result.legato or {}),
     range = { low = low, high = high }, silentKeys = silent,
     summary = {
       notes = result.stats.notes, found = result.stats.found,

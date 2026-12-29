@@ -159,6 +159,79 @@ test("between measured keys, delays are interpolated and no key's fault is borro
   ok(F.profileAt(p, 70, 100).outside)
 end)
 
+print("Keeping what was already right")
+
+local uaccLong = profile("Long", 120, { type = "cc", cc = 32, value = 1 })
+local function cc(i, t, n, v, chan) return { id = i, t = t, kind = "cc", chan = chan or 0, cc = n, value = v } end
+
+test("an articulation CC just before a note stays before it", function()
+  local a = note(1, 60)
+  local plan = F.plan({ a }, { cc(401, 0.98, 32, 1) }, { uaccLong }, nil, {})
+  near(plan.changes[a.id].newT, 0.88, 1e-9)
+  near(plan.moves[401].t, 0.86, 1e-9, "the CC")
+end)
+
+test("a keyswitch a slow note would overtake moves too, and never reaches the note before", function()
+  local slow = profile("Slow", 300, { type = "keyswitch", value = 25 })
+  local k, a = note(0.8, 25, 100, 0.05), note(1, 60)
+  local plan = F.plan({ k, a }, {}, { slow }, nil, {})
+  ok(plan.moves[k.id] and plan.moves[k.id].t <= plan.changes[a.id].newT, "keyswitch first")
+  local k1, b, k2, c = note(0.5, 24, 100, 0.05), note(1, 62, 120, 0.1), note(1.28, 25, 100, 0.05), note(1.3, 60)
+  plan = F.plan({ k1, b, k2, c }, {}, { stac, slow }, nil, {})
+  ok(plan.moves[k2.id].t > plan.changes[b.id].newT and plan.moves[k2.id].t <= plan.changes[c.id].newT, "between them")
+end)
+
+test("a keyswitch counts only on its own MIDI channel", function()
+  local k1, k2, a, b = note(0, 24, 100, 0.05, 0), note(0.1, 25, 100, 0.05, 1), note(1, 60, 120, 0.25, 0), note(1, 60, 120, 0.25, 1)
+  local plan = F.plan({ k1, k2, a, b }, {}, { stac, leg }, nil, {})
+  ok(plan.changes[a.id].profile == "Staccato", "channel 1: " .. tostring(plan.changes[a.id].profile))
+  ok(plan.changes[b.id].profile == "Legato", "channel 2: " .. tostring(plan.changes[b.id].profile))
+end)
+
+test("overlapping notes on one key keep their lengths", function()
+  local a, b = note(1, 60, 120, 1.5), note(2, 60, 120, 1)
+  local plan = F.plan({ a, b }, {}, { stac }, stac, { timing = false })
+  ok(plan.changes[a.id].newTEnd == 2.5, "ends at " .. plan.changes[a.id].newTEnd)
+  plan = F.plan({ a, b }, {}, { stac }, stac, {})
+  near(plan.changes[a.id].newTEnd, 2.45, 1e-9, "moved, as long as before")
+end)
+
+test("CC11 corrections ride on the expression already there, and are put back", function()
+  local a, b, c = note(1, 64, 90, 0.5), note(2, 60, 90, 1), note(2.5, 67, 90, 1)
+  local ev = { cc(501, 0, 11, 60), cc(502, 1.25, 11, 70), cc(503, 1.45, 11, 0), cc(504, 1.8, 11, 80) }
+  local plan = F.plan({ a, b, c }, ev, { stac }, stac, { timing = false, volume = "cc11" })
+  ok(plan.ccValues[501] == nil and plan.ccValues[502] == 57 and plan.ccValues[503] == nil and plan.ccValues[504] == 67, J.encode(J.object({ a = plan.ccValues[502], b = plan.ccValues[504] })))
+  ok(#plan.cc11 == 2 and plan.cc11[1].value == 47 and plan.cc11[1].t == 1, "at the loud note")
+  ok(plan.cc11[2].value == 80 and plan.cc11[2].t == 2, "back to 80 for the overlapping notes")
+end)
+
+test("a sloping CC11 (REAPER's curve shapes) is read between its points", function()
+  local a = note(1, 64, 90, 0.5)
+  local ev = { cc(601, 0, 11, 40), cc(602, 2, 11, 80) }
+  ev[1].shape = 1
+  local plan = F.plan({ a }, ev, { stac }, stac, { timing = false, volume = "cc11" })
+  ok(plan.cc11[1].before == 60 and plan.cc11[1].value == 47 and plan.cc11[1].shape == 1, "60, then 47")
+end)
+
+print("Confidence")
+
+test("only trusted notes are fixed, a chord stays together, and the counts say so", function()
+  local function e(pitch, more) local x = { pitch = pitch, vel = 90, delayMs = 80, deviationDb = 0, spreadMs = 3, spreadDb = 0.5, takes = 2 }; for k, v in pairs(more or {}) do x[k] = v end; return x end
+  local p = { name = "P", entries = { e(60), e(62, { spreadMs = 48 }), e(64, { spreadMs = 12 }) } }
+  local a, b, c, d, f = note(1, 60, 90), note(2, 62, 90), note(3, 64, 90), note(4, 60, 90), note(4.01, 62, 90)
+  local function moved(min)
+    local plan = F.plan({ a, b, c, d, f }, {}, { p }, p, { minConfidence = min })
+    local s = ""
+    for _, n in ipairs({ a, b, c, d, f }) do s = s .. (plan.changes[n.id].shiftMs ~= 0 and 1 or 0) end
+    return s, plan
+  end
+  ok(moved("low") == "11111" and moved("medium") == "10100", "every note; medium")
+  local s, plan = moved("high")
+  ok(s == "10000" and plan.counts.held == 4 and plan.counts.moved == 1, "high: " .. s)
+  ok(plan.counts.high == 2 and plan.counts.medium == 1 and plan.counts.low == 2, "counts")
+  ok(plan.changes[b.id].why:find("48 ms"), plan.changes[b.id].why)
+end)
+
 print("Files")
 
 test("JSON round trip, with names that need escaping", function()

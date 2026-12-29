@@ -37,15 +37,23 @@ local function readFile(p)
   f:close()
   return s
 end
+--- Write a file whole or not at all: the old one stays until the new one is safely on disk.
 local function writeFile(p, s)
-  local tmp = p .. ".part"
+  local tmp, old = p .. ".part", p .. ".old"
   local f, err = io.open(tmp, "wb")
   if not f then return false, err end
-  f:write(s)
-  f:close()
-  os.remove(p)
-  local ok, e2 = os.rename(tmp, p)
-  return ok, e2
+  local wrote, e1 = f:write(s)
+  local closed, e2 = f:close()
+  if not wrote or not closed then os.remove(tmp); return false, e1 or e2 end
+  local ok, e3 = os.rename(tmp, p)
+  if ok then return true end
+  -- Windows won't rename onto a file that exists: set the old one aside, and put it back if this fails too
+  os.remove(old)
+  if not os.rename(p, old) then os.remove(tmp); return false, e3 end
+  ok, e3 = os.rename(tmp, p)
+  if not ok then os.rename(old, p); os.remove(tmp); return false, e3 end
+  os.remove(old)
+  return true
 end
 R.readFile, R.writeFile = readFile, writeFile
 
@@ -290,7 +298,8 @@ function R.readTake(take, base)
     local _, _, _, ppq, msg, chan, m2, m3 = reaper.MIDI_GetCC(take, i)
     local t = reaper.MIDI_GetProjTimeFromPPQPos(take, ppq)
     if msg == 0xB0 then
-      events[#events + 1] = { id = base + 500000 + i, idx = i, t = t, kind = "cc", chan = chan, cc = m2, value = m3 }
+      local _, shape = reaper.MIDI_GetCCShape(take, i)
+      events[#events + 1] = { shape = shape, id = base + 500000 + i, idx = i, t = t, kind = "cc", chan = chan, cc = m2, value = m3 }
       if m2 == 1 then cc1[#cc1 + 1] = { t = t, chan = chan, v = m3 } end
     elseif msg == 0xC0 then
       events[#events + 1] = { id = base + 500000 + i, idx = i, t = t, kind = "program", chan = chan, value = m2 }
@@ -307,7 +316,7 @@ function R.readTake(take, base)
   return notes, events
 end
 
---- Write a plan back into one take. Extends the item to the left if a note now starts before it.
+--- Write a plan back into one take. If it left notes alone as not trusted, those notes end up the selected ones. Extends the item to the left if a note now starts before it.
 function R.writeTake(item, take, notes, events, plan)
   local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
   local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
@@ -324,21 +333,40 @@ function R.writeTake(item, take, notes, events, plan)
     reaper.MIDI_SetItemExtents(item, reaper.TimeMap2_timeToQN(0, start), reaper.TimeMap2_timeToQN(0, pos + len))
   end
   local function ppq(t) return reaper.MIDI_GetPPQPosFromProjTime(take, t) end
+  local pick = plan.counts.held > 0
   for _, n in ipairs(notes) do
     local c, m = plan.changes[n.id], plan.moves[n.id]
+    local selected = nil
+    if pick then selected = (c and c.held) or false end
     local t, tEnd, vel = n.t, n.tEnd, n.vel
     if c then t, tEnd, vel = c.newT, c.newTEnd, c.newVel elseif m then t, tEnd = m.t, m.tEnd or n.tEnd end
-    reaper.MIDI_SetNote(take, n.idx, nil, nil, ppq(t), ppq(tEnd), nil, nil, vel, true)
+    reaper.MIDI_SetNote(take, n.idx, selected, nil, ppq(t), ppq(tEnd), nil, nil, vel, true)
   end
   for _, e in ipairs(events) do
     local m = plan.moves[e.id]
-    reaper.MIDI_SetCC(take, e.idx, nil, nil, ppq(m and m.t or e.t), nil, nil, nil, nil, true)
+    reaper.MIDI_SetCC(take, e.idx, nil, nil, ppq(m and m.t or e.t), nil, nil, nil, plan.ccValues[e.id], true)
   end
   reaper.MIDI_Sort(take)
-  -- one CC11 a note, a tick before it so it arrives first
-  for _, n in ipairs(notes) do
-    local c = plan.changes[n.id]
-    if c and c.cc11 then reaper.MIDI_InsertCC(take, false, false, math.max(0, ppq(c.newT) - 1), 0xB0, n.chan, 11, c.cc11) end
+  -- the plan's CC11s, a tick before their notes so they arrive first; on a sloping curve, one more before
+  -- that ends the slope where it was, and the new one carries its shape on
+  local function insert(at, x, value) reaper.MIDI_InsertCC(take, false, false, at, 0xB0, x.chan, 11, value) end
+  local lastPpq = ppq(pos + len) - 1
+  local shaped = {}
+  for _, x in ipairs(plan.cc11) do
+    local at = math.floor(math.max(0, math.min(lastPpq, ppq(x.t) - 1)) + 0.5)
+    if x.before and at > 0 then insert(at - 1, x, x.before) end
+    insert(at, x, x.value)
+    if x.shape then shaped[#shaped + 1] = { at = at, chan = x.chan, shape = x.shape } end
+  end
+  reaper.MIDI_Sort(take)
+  if #shaped > 0 then
+    local _, _, nc = reaper.MIDI_CountEvts(take)
+    for i = 0, nc - 1 do
+      local _, _, _, at, msg, chan, cc = reaper.MIDI_GetCC(take, i)
+      for _, x in ipairs(shaped) do
+        if msg == 0xB0 and cc == 11 and chan == x.chan and math.abs(at - x.at) < 0.5 then reaper.MIDI_SetCCShape(take, i, x.shape, 0, true) end
+      end
+    end
   end
   reaper.MIDI_Sort(take)
 end

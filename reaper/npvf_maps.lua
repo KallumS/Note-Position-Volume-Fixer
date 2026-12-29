@@ -44,6 +44,12 @@ function Maps.guessDynamics(name, category)
   return 1
 end
 
+--- Whether an articulation is likely to have legato transitions to measure.
+function Maps.looksLegato(name, category)
+  local n = ((name or ""):match("^([^+]*)") or ""):lower()
+  return (category or ""):lower() == "legato" or n:find("legato") ~= nil or n:find("portamento") ~= nil or n:find("slur") ~= nil
+end
+
 local function finish(art)
   art.dynamics = art.dynamics or Maps.guessDynamics(art.name, art.category)
   if art.include == nil then art.include = true end

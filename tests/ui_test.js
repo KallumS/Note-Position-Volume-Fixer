@@ -75,6 +75,24 @@ const check = (cond, msg) => { console.log((cond ? '  ok   ' : '  FAIL ') + msg)
   check(moved === 0, "Don't move moves nothing");
   await page.click('label[for=t-note]');
 
+  // confidence: a rating and a reason for each note, and only the trusted ones fixed when asked
+  const conf = () => page.$$eval('#table tbody tr td:last-child', t => t.map(x => x.textContent));
+  check((await conf()).every(x => /^(High|Medium|Low|–)$/.test(x)), 'every note is rated: ' + (await conf()).join(' '));
+  await page.click('label[for=c-high]');
+  await page.waitForFunction(() => /left alone for you to check/.test(document.getElementById('messages').textContent));
+  const kept0 = await page.$$eval('#table tbody tr', t => t.filter(r => /Left alone/.test(r.lastChild.textContent)).every(r => r.cells[6].textContent === '–' && r.cells[7].textContent === '–'));
+  check(kept0, 'High only leaves the rest alone');
+  await page.click('label[for=c-all]');
+
+  // verifying: the downloaded file, rendered
+  const [fixDl] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  const again = S.render(fs.readFileSync(await fixDl.path()));
+  await page.setInputFiles('#verify-input', write('Fixed render.wav', NPVF.encodeWav(again.data, again.sampleRate)));
+  await page.waitForSelector('#verify-results:not(.hidden)');
+  const said = await page.textContent('#verify-status');
+  check(/^The timing fix works/.test(said), 'verifies the fixed part: ' + said);
+  if (shots) await page.screenshot({ path: path.join(shots, 'verify.png'), fullPage: true });
+
   // learning a profile
   await page.click('label[for=src-profile]');
   await page.waitForSelector('#learn:not(.hidden)');
@@ -87,10 +105,12 @@ const check = (cond, msg) => { console.log((cond ? '  ok   ' : '  FAIL ') + msg)
   const calAudio = S.render(calMidi);
   await page.setInputFiles('#cal-input', write('Test render.wav', NPVF.encodeWav(calAudio.data, calAudio.sampleRate)));
   await page.waitForFunction(() => !document.getElementById('cal-learn').disabled);
+  check(!(await page.isChecked('#cal-legato')) && (await page.isChecked('#cal-expr')), 'expression is measured unless turned off, legato only when asked for');
   await page.fill('#cal-title', 'Synth strings staccato');
   await page.click('#cal-learn');
   await page.waitForFunction(() => /^Learned/.test(document.getElementById('cal-status').textContent), null, { timeout: 30000 });
   const learned = await page.textContent('#cal-status');
+  check(/doesn't react to CC11/.test(learned), 'says what CC11 does (nothing, in this library)');
   check(/from 50 of 50 notes/.test(learned) && /E3/.test(learned) && /G3/.test(learned), 'learns and names the faulty keys: ' + learned);
   await page.waitForFunction(() => /Looked up 20 of 20/.test(document.getElementById('status').textContent), null, { timeout: 10000 });
   check(true, 'the part is fixed from the profile');

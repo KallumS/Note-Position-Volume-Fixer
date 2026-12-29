@@ -100,7 +100,11 @@ tbody tr { cursor: pointer; }
 tbody tr:hover { background: #22262D; }
 tbody tr[aria-selected=true] { background: var(--rule); }
 tbody tr[aria-selected=true] td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
-td.check { color: var(--warn-text); text-align: left; }
+td.conf, th:last-child { text-align: left; }
+td.conf.low { color: var(--warn-text); }
+.plain tbody tr { cursor: default; }
+.tile .three { font-size: 16px; }
+.tile .big .dim { font-size: 13px; font-weight: 400; }
 td .none { color: var(--text-dim); font-style: italic; }
 details > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; gap: 6px; list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
@@ -211,9 +215,11 @@ kbd { font: inherit; background: var(--menu); border: 1px solid var(--rule); bor
           <label class="field"><span>Takes of each</span><input type="number" id="cal-takes" value="2" min="1" max="8"></label>
           <label class="field"><span>Keyswitch first (optional)</span><input type="text" id="cal-ks" value="" placeholder="e.g. C-1" size="6"></label>
           <label class="field"><span>Your project's tempo</span><input type="number" id="cal-bpm" value="120" min="20" max="400" step="0.01"></label>
+          <label class="row" style="gap:6px; flex-wrap:nowrap"><input type="checkbox" id="cal-expr" checked><span>Measure expression (CC11) too</span></label>
+          <label class="row" style="gap:6px; flex-wrap:nowrap"><input type="checkbox" id="cal-legato"><span>Measure legato too (legato patches)</span></label>
           <button type="button" id="cal-download">Download Test MIDI</button>
         </div>
-        <p class="dim" id="cal-hint">Middle C is C3. Two takes of each catch round robins. The test plays each note on its own, two beats apart, at your project's tempo: <span id="cal-length"></span>.</p>
+        <p class="dim" id="cal-hint">Middle C is C3. Two takes of each catch round robins. The test plays each note on its own, two beats apart, at your project's tempo. For expression, a few keys also play at five CC11 values, so volume fixes through CC11 suit this patch. For legato, pairs of connected notes play too, so notes that overlap in your part are fixed by how late their transition is. <span id="cal-length"></span>.</p>
       </li>
       <li><p>In your DAW, put it on the instrument with the patch you want, render it from its first bar (no reverb), and drop the audio here.</p>
         <div class="drop" id="drop-cal" style="min-height:0">
@@ -275,6 +281,15 @@ kbd { font: inherit; background: var(--menu); border: 1px solid var(--rule); bor
       </div>
     </div>
   </div>
+  <div class="fields" style="margin-top:16px">
+    <div class="field"><span class="label" id="lbl-trust">Fix notes with confidence</span>
+      <div class="seg" role="radiogroup" aria-labelledby="lbl-trust">
+        <input type="radio" name="trust" id="c-all" value="low" checked><label for="c-all">Any</label>
+        <input type="radio" name="trust" id="c-medium" value="medium"><label for="c-medium">High or medium</label>
+        <input type="radio" name="trust" id="c-high" value="high"><label for="c-high">High only</label>
+      </div>
+    </div>
+  </div>
   <details style="margin-top:16px">
     <summary>More settings</summary>
     <div class="fields">
@@ -285,10 +300,10 @@ kbd { font: inherit; background: var(--menu); border: 1px solid var(--rule); bor
       <label class="field"><span>Measure on</span>
         <select id="method"><option value="auto">Each note's harmonics (Auto)</option><option value="harmonics">Each note's harmonics only</option><option value="whole">The whole sound</option></select></label>
       <label class="field"><span>CC11 for a correct note</span><input type="number" id="cc11base" value="100" min="1" max="127"></label>
-      <label class="field"><span>dB per CC11 step</span><input type="number" id="dbcc" value="0.3" step="0.05" min="0.02" max="2"></label>
+      <label class="field"><span>dB per CC11 step, if not measured</span><input type="number" id="dbcc" value="0.3" step="0.05" min="0.02" max="2"></label>
       <label class="row" style="min-height:28px"><input type="checkbox" id="moveends" checked> Move note ends too</label>
     </div>
-    <p class="dim" style="margin-top:8px">Keyswitches, program changes and CCs written on a note's start move with it, so the articulation still arrives first.</p>
+    <p class="dim" style="margin-top:8px">Keyswitches, program changes and articulation CCs move with the note they introduce, so the articulation still arrives first. Drawn curves such as CC1 stay where they are.</p>
   </details>
 </section>
 
@@ -314,9 +329,36 @@ kbd { font: inherit; background: var(--menu); border: 1px solid var(--rule); bor
     <p id="detail-text" aria-live="polite"></p>
     <canvas id="detail" role="img" aria-label="The selected note"></canvas>
     <h3 style="margin-top:16px">Every note</h3>
-    <p class="dim">Use <kbd>↑</kbd> and <kbd>↓</kbd> in the table to step through notes. <b>Check</b> marks notes worth listening to: measured under other notes, at the edge of where they could be, or far from other notes on the same key.</p>
+    <p class="dim">Use <kbd>↑</kbd> and <kbd>↓</kbd> in the table to step through notes. <b>Confidence</b> is how far each correction can be trusted; choose a note to see why. Listen to the medium and low ones.</p>
     <div class="tablewrap"><table id="table" aria-label="Notes">
-      <thead><tr><th>#</th><th>Key</th><th>Bar</th><th>Velocity</th><th id="th-late">Heard late (ms)</th><th>Loudness (dB)</th><th>Move (ms)</th><th>New velocity</th><th>Measured on</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>Key</th><th>Bar</th><th>Velocity</th><th id="th-late">Heard late (ms)</th><th>Loudness (dB)</th><th>Move (ms)</th><th>New velocity</th><th>Measured on</th><th>Confidence</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section aria-labelledby="h-verify" id="verify" class="hidden">
+  <h2 id="h-verify">4. Verify Correction</h2>
+  <p class="dim">The figures above are estimates. To find out what really happened, render the fixed part and drop it here: every note is measured again, from the new audio alone.</p>
+  <ol class="steps">
+    <li>Press <b>Download Fixed MIDI</b> above and put the file in your DAW, on the same instrument.</li>
+    <li>Render it as you would the original: from the start of the fixed file, with no reverb.</li>
+    <li>Drop that render here.</li>
+  </ol>
+  <div class="drop" id="drop-verify" style="min-height:0; margin:12px 0">
+    <div class="name" id="verify-name">No render of the fixed part yet</div>
+    <div class="dim" id="verify-info">Download the fixed MIDI first.</div>
+    <div class="error" id="verify-error" role="alert"></div>
+    <div><button type="button" id="verify-choose" disabled>Choose Render of Fixed Part…</button></div>
+    <input type="file" id="verify-input" accept=".wav,.wave,.aif,.aiff,.flac,.mp3,.m4a,.ogg,audio/*" class="hidden">
+  </div>
+  <p class="status" id="verify-status" role="status"></p>
+  <div id="verify-results" class="hidden">
+    <div class="tiles" id="verify-tiles"></div>
+    <h3>Where each note really landed</h3>
+    <p class="dim">In ms after the written note: 0 is exactly on it. <b>Without the fix</b> is where the note would have been heard.</p>
+    <div class="tablewrap" tabindex="0" role="region" aria-label="Where each note landed"><table id="verify-table" class="plain">
+      <thead><tr><th>#</th><th>Key</th><th>Bar</th><th>Without the fix</th><th>Estimated</th><th>Measured</th><th>Loudness (dB)</th><th>Result</th></tr></thead>
       <tbody></tbody>
     </table></div>
   </div>

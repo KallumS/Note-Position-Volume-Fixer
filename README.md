@@ -9,8 +9,14 @@ recorded.
 This tool listens to a render of your part, finds where each note is really
 heard and how loud it is, and gives you back the MIDI with every note moved
 so its sound lands where you wrote it, and velocities (or CC11) changed where
-a note was too loud or too quiet. It works with any library and any DAW:
-Ableton Live, Cubase, REAPER, Logic, Studio One.
+a note was too loud or too quiet. It works through ordinary MIDI and audio
+files, so it should suit any library and any DAW that can export both
+(Ableton Live, Cubase, REAPER, Logic, Studio One).
+
+**What has been tried so far:** a made-up test library with known faults, a
+stand-in for REAPER, and Apple's built-in synth on a Mac. It hasn't yet been
+proved with a commercial orchestral library or inside a real DAW, so try a
+short part first, keep your original, and listen.
 
 It is one web page that runs on your own computer. Nothing is installed and
 no file is uploaded anywhere.
@@ -33,9 +39,23 @@ Open **`Note-Position-Volume-Fixer.html`** in Chrome, Edge, Safari or Firefox
    **Download Fixed MIDI**. Drag the file back into your DAW where the part
    was.
 
-If you changed velocities, render the fixed part and drop it in again: a new
-velocity can play a different sample with its own delay, so a second pass
-tidies up what's left.
+If you changed velocities, a new velocity can play a different sample with
+its own delay. Measuring the fixed part as a new part tidies up what's left.
+
+### Verify a correction
+
+The figures in the results are estimates. To see what really happened:
+
+1. Press **Download Fixed MIDI**, put that file on the same instrument and
+   render it, from the start of the file and without reverb.
+2. Drop the render on **4. Verify Correction**.
+
+The page measures every note again and says whether the fix worked, made
+little difference or made things worse, then lists where each note landed
+beside its estimate. If the render is of the original part, starts at a
+different moment, or can't be measured well enough, it says that instead of
+giving a verdict. It works for parts fixed from a profile too. It checks one
+part on one patch, not the whole library.
 
 ### Fix any part from a learned profile
 
@@ -166,22 +186,67 @@ profile.
 | **Strength** | How much of the measured difference to correct. |
 | **Land after the grid** | Put the sound this many ms after the written note instead of on it. |
 | **Even out: Each note / Each key / Off** | Correct loudness differences per note, or one value per key. |
-| **Using: Velocity / CC11** | Velocity works for most patches. CC11 suits patches where velocity changes the attack but not the level; it writes one CC11 value per note, so overlapping notes keep using velocity. |
+| **Using: Velocity / CC11** | Velocity works for most patches. CC11 suits patches where velocity changes the attack but not the level; each note's correction is added to the CC11 already in the part, so your expression keeps its shape. A part with no CC11 gets one value per note. Overlapping notes keep using velocity. With a profile that measured expression, each step is worth what it really is on that patch; otherwise 0.3 dB a step is assumed. |
+| **Fix notes with confidence** | Any, High or medium, or High only: see *What to check* below. |
 | **Leave alone within** | Differences smaller than this aren't corrected. |
 | **dB per velocity step** | How much louder one velocity step makes a note. Left empty, it's worked out from the part. |
 | **Played at … BPM** | Live and Cubase play an imported MIDI file at the project's tempo. If yours differs from the file's, type it here. |
 | More settings | How late a sound can be, how far notes can differ, audio that starts late, keyswitch range, how to measure, CC11 values, whether note ends move too. |
 
-Keyswitches, program changes and CCs written exactly on a note's start move
-with the note, so the articulation still arrives first. A part whose notes
+Keyswitches, program changes and articulation CCs (such as Spitfire's UACC on
+CC32) move with the note they introduce, so the articulation still arrives
+first. Curves you've drawn, such as CC1, stay where they are. Notes that
+overlapped on the same key when you wrote them still do. A part whose notes
 now start before the clip did is moved later by whole bars; the page tells
 you how far to move it back.
 
 ### What to check
 
-The table marks notes worth a listen (**Check**): measured under other
-notes, at the edge of where they could be, or far from other notes on the
-same key. Notes it can't find are left alone. Chords are measured as one
+Every correction has a **Confidence**: how far its measurement can be trusted.
+Choose a note to read why.
+
+| Confidence | From a profile | From the part's own render |
+| --- | --- | --- |
+| **High** | Its takes agree to within 8 ms | Its attack stands out clearly |
+| **Medium** | Takes differ by up to 25 ms, it was played only once, or its own key wasn't measured | Part of a chord, unlike other notes on its key, or given a new velocity that could play another sample |
+| **Low** | Takes differ by more than 25 ms, or it's outside the keys measured | Its attack is buried in other sound, or it's under held notes |
+
+**Fix notes with confidence** decides what happens to them: *Any* fixes every
+note; *High or medium* and *High only* leave the rest exactly as you wrote
+them, for you to check. (Fixing from a render, *High only* still moves a
+well-measured note but leaves its velocity, as a new velocity could play
+another sample.) Notes in a chord are fixed together or not at all. In
+REAPER, the notes left alone are selected when you open the MIDI editor.
+
+**Measure expression (CC11)** is on by default when learning a profile, on the
+page and in REAPER. After the usual notes, five keys also play at five CC11
+values, so the profile knows how much louder or quieter each value makes this
+patch. If the patch ignores CC11, Note Fixer says so and writes no CC11 for
+it. Profiles made before this still work; measure again to add it.
+
+**Measure legato** is for legato patches. A note that overlaps the one before
+plays a transition, often much later than a note on its own. With this on, the
+test also plays connected pairs, up and down by 1 to 10 semitones, from five
+keys, softly and firmly. Then, in your parts:
+
+- a note that overlaps the one before moves by its own transition's delay, and
+  keeps its velocity, because legato patches often use it to choose the
+  transition's speed;
+- notes that overlapped still overlap after the fix, and notes that didn't
+  still don't.
+
+On the page it's a tick box when learning a profile. In REAPER, **Measure
+legato: By Name** does it for articulations with *legato*, *portamento* or
+*slur* in their names; choose **All** if yours are named otherwise. It adds
+about 7 minutes of audio per legato articulation. An octave or more is
+estimated from the 10-semitone leap, and very fast runs may still be a little
+late: the results say so.
+
+Measure with two takes or more: from one take there's no telling how much a
+note varies, so nothing can be rated high. The rating is about the
+measurement; your ears still decide.
+
+Notes it can't find are left alone. Chords are measured as one
 attack and moved together.
 
 ## What else exists
