@@ -13,7 +13,7 @@
  *                 Needs ReaImGui, from the ReaTeam Extensions repository.
  * Author:         Kallum Shah
  * Links:          https://github.com/KallumS/Note-Position-Volume-Fixer
- * Version:        1.2
+ * Version:        1.2.1
  * Provides:
  *   npvf_json.lua
  *   npvf_fix.lua
@@ -24,7 +24,7 @@
 --]]
 
 local TITLE = "Note Fixer - Fix Selected Items"
-local VERSION = "1.2"
+local VERSION = "1.2.1"
 local SECTION = "NoteFixerFix"
 
 local imgui_path = reaper.ImGui_GetBuiltinPath and (reaper.ImGui_GetBuiltinPath() .. "/imgui.lua")

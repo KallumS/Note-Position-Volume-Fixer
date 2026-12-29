@@ -228,6 +228,29 @@ test('Lua and JavaScript move connected notes alike', () => {
   }
 });
 
+test('and alike where the profile knows only part of it: outside its keys, one direction, an older profile', () => {
+  const list = LINE.map((p, i) => ({ beat: 4 + i * (i % 2 ? 1 : 0.94), beats: 1.1, pitch: p + (i > 14 ? 24 : 0), vel: [50, 90, 110][i % 3] }));
+  const up = leg.L.profile.legato.transitions.filter(q => q.pitch > q.from);
+  const profs = {
+    'one direction': Object.assign({}, leg.L.profile, { legato: { transitions: up } }),
+    'older': Object.assign({}, jsProfile, { entries: jsProfile.entries.map(e => Object.assign({}, e, { spreadDb: undefined })) }),
+  };
+  for (const [name, prof] of Object.entries(profs)) {
+    const jp = NPVF.plan(NPVF.fromProfile(NPVF.parseMidi(S.part(list)), prof)), tm = jp.result.tempo;
+    const notes = jp.changes.map((c, i) => ({ id: i + 1, t: c.note.t, tEnd: c.note.tEnd, pitch: c.note.pitch, vel: c.note.vel, chan: 0 }));
+    const out = lua('fix', file('fix.json', JSON.stringify({ notes, events: [], profiles: [prof], fallback: 1, options: {} })));
+    jp.changes.forEach((c, i) => {
+      const l = out.changes[String(i + 1)], at = name + ' note ' + (i + 1) + ': ';
+      ok(l.confidence === c.confidence && l.why === c.why && l.newVel === c.newVel, at + JSON.stringify([l.confidence, l.why, l.newVel]) + ' vs ' + JSON.stringify([c.confidence, c.why, c.newVel]));
+      ok(Math.abs(l.shiftMs - c.shiftMs) <= 2.2 && Math.abs(l.newTEnd - tm.toSec(c.newEndTick)) <= 0.0025, at + l.shiftMs + ' to ' + l.newTEnd + ' vs ' + c.shiftMs + ' to ' + tm.toSec(c.newEndTick));
+    });
+    if (name !== 'older') {
+      const said = w => (/\d+ connected notes? goe?s? [^.]*\./.exec((Array.isArray(w) ? w : []).join(' ')) || [''])[0];
+      ok(said(jp.result.warnings) && said(jp.result.warnings) === said(out.warnings), said(jp.result.warnings) + ' / ' + said(out.warnings));
+    } else ok(jp.changes.some(c => /measure the patch again/.test(c.why)), 'the older profile is doubted');
+  }
+});
+
 test('Lua and JavaScript write the same CC11, with a measured response and without', () => {
   const flat = { points: [{ value: 25, db: -0.4 }, { value: 127, db: 0 }], keys: 5 };
   for (const expression of [learntBoth[0].profile.expression, flat, undefined]) for (const drawn of [[], [[0, 60]], [[0, 100], [5, 70], [6.5, 20], [8, 90], [9, 3], [10, 0]]]) {

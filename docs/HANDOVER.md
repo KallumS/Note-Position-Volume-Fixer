@@ -21,9 +21,9 @@ Explain in plain words; show pictures.
 
 | Part | State | Tested by |
 | --- | --- | --- |
-| The page (`Note-Position-Volume-Fixer.html`): fix a MIDI file from its render or from a profile, rate each correction, verify the result | Done | 74 engine tests; `ui_test.js` has checks added on 29 December that haven't been run |
-| *Note Fixer - Measure Libraries* (REAPER): captures an instrument, imports its articulations from a map, plays every key on a new track offline, legato and CC11 response included, saves profiles | Done, 1.2 | Lua tests, Lua against the page's engine, both windows in a mock REAPER |
-| *Note Fixer - Fix Selected Items* (REAPER): each note fixed by its own articulation's profile, connected notes by their transitions | Done, 1.2 | as above |
+| The page (`Note-Position-Volume-Fixer.html`): fix a MIDI file from its render or from a profile, rate each correction, verify the result | Done | 82 engine tests; `ui_test.js` has checks added on 29 December that haven't been run |
+| *Note Fixer - Measure Libraries* (REAPER): captures an instrument, imports its articulations from a map, plays every key on a new track offline, legato and CC11 response included, saves profiles | Done, 1.2.1 | Lua tests, Lua against the page's engine, both windows in a mock REAPER |
+| *Note Fixer - Fix Selected Items* (REAPER): each note fixed by its own articulation's profile, connected notes by their transitions | Done, 1.2.1 | as above |
 | Map import: Cubase expression maps, Logic articulation sets (Art Conductor), Reaticulate banks | Done | Fixtures, and 242 real maps from public repositories (not committed) |
 | *Note Fixer for Mac*: hosts Audio Unit instruments, measures offline, same Lua via a C bridge | Done, 1.0 | The bridge here; on GitHub's macos-15: build, a self-test with Apple's DLS synth, the app starts |
 | Profile format version 2 and `Library.json` | Done | `docs/profile-format.md` |

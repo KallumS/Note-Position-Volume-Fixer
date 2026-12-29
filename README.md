@@ -208,7 +208,7 @@ Choose a note to read why.
 | Confidence | From a profile | From the part's own render |
 | --- | --- | --- |
 | **High** | Its takes agree to within 8 ms | Its attack stands out clearly |
-| **Medium** | Takes differ by up to 25 ms, it was played only once, or its own key wasn't measured | Part of a chord, unlike other notes on its key, or given a new velocity that could play another sample |
+| **Medium** | Takes differ by up to 25 ms, it was played only once, its own key wasn't measured, or its volume is changed from a profile made before 1.2, which didn't save how much loudness varies | Part of a chord, unlike other notes on its key, or given a new velocity that could play another sample |
 | **Low** | Takes differ by more than 25 ms, or it's outside the keys measured | Its attack is buried in other sound, or it's under held notes |
 
 **Fix notes with confidence** decides what happens to them: *Any* fixes every
@@ -233,7 +233,12 @@ keys, softly and firmly. Then, in your parts:
   keeps its velocity, because legato patches often use it to choose the
   transition's speed;
 - notes that overlapped still overlap after the fix, and notes that didn't
-  still don't.
+  still don't;
+- if the test heard no transitions going a note's way (only up, say), the note
+  is moved as if played alone, rated medium at best, and the results say so.
+
+On patches measured without this, overlapping notes such as a rolled chord
+each move the whole way.
 
 On the page it's a tick box when learning a profile. In REAPER, **Measure
 legato: By Name** does it for articulations with *legato*, *portamento* or

@@ -25,9 +25,13 @@ patch. It was fixed by the delay of the same key on its own: a median of
 - **Connections stay as written.** Ends are lengthened to keep an overlap of
   up to 50 ms, in every mode. With a legato profile, ends are shortened so
   notes that were apart don't join. A connected note never passes 20 ms after
-  the start of the one before it; a message counts those held back.
+  the start of the one before it; a message counts those held back. That last
+  rule is only for profiles with legato, and notes measured as a takeover: on
+  a piano or harp it left rolled chords late (1.2.1).
 - **Confidence**: as 0013, and never high when the note before was held under
-  250 ms, since many patches play fast notes with other samples.
+  250 ms, since many patches play fast notes with other samples. Low when either key is
+  outside those measured. A note going a way the test heard no transitions is
+  fixed as if alone, medium at best, and counted in a message (1.2.1).
 
 Not covered: patches that choose transitions by playing speed or by a CC, glides
 (portamento) whose pitch slides, connections by the sustain pedal, and any real

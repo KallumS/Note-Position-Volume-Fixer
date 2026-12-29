@@ -32,3 +32,6 @@ a whole note out. In 2 of 32 made-up parts the first measurement matched
 nearly every sound to the wrong note. `analyse` now tries the other likely
 lags and keeps the one where notes sound at their own pitches (`pitchMatch`).
 Unpitched sounds and repeated notes can't be told apart this way.
+The lags are compared on four runs of eight notes, then the whole part is
+measured once, and again for a lag 1.5-12% behind the best (closer ones
+hear the same sounds) (1.2.1): measuring everything at each lag took three times as long.

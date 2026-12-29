@@ -105,9 +105,10 @@ function F.confidence(p, pitch, vel, volume)
     local msB, gapB = atKey(hi)
     gap = max(gap, gapB) + between((near - lo) / (hi - lo), msA, msB)
   end
-  local spread, spreadDb, once, edge, missed = 0, 0, false, false, false
+  local spread, spreadDb, once, edge, missed, unsaid = 0, 0, false, false, false, false
   for _, e in ipairs(used) do
     spread, spreadDb = max(spread, e.spreadMs or 0), max(spreadDb, e.spreadDb or 0)
+    if not e.spreadDb then unsaid = true end
     if (e.takes or 0) < 2 then once = true end
     if e.atEdge then edge = true end
     for _, m in ipairs(p.notFound or {}) do if m.pitch == e.pitch and m.vel == e.vel then missed = true end end
@@ -121,6 +122,8 @@ function F.confidence(p, pitch, vel, volume)
   if volume then rate(byLimits(spreadDb, DB), string.format("takes of it differ by %.1f dB", spreadDb)) end
   if missed then rate("medium", "some takes of it were not heard") end
   if once then rate("medium", "it was measured only once") end
+  -- profiles from before 1.2 don't have it: not knowing isn't the same as no difference
+  if volume and unsaid then rate("medium", "the profile doesn't say how much its loudness varies: measure the patch again") end
   if lo ~= hi then rate("medium", "its own key was not measured") end
   if far > 20 then rate("medium", "it is well beyond the levels measured") end
   return best, why
@@ -279,10 +282,12 @@ function F.legatoAt(p, from, to, vel)
   return r
 end
 
---- `heldSec`: how long the note before had been held (engine.js legatoConfidence).
-local function legatoConfidence(r, size, heldSec)
+--- `heldSec`: how long the note before had been held; `outside`: either key is outside the profile's
+--- (engine.js legatoConfidence).
+local function legatoConfidence(r, size, heldSec, outside)
   local best, why = "high", ""
   local function rate(level, reason) if F.LEVEL[level] < F.LEVEL[best] then best, why = level, reason end end
+  if outside then rate("low", "it or the note before is outside the keys measured") end
   rate(byLimits(r.spread + r.gap, MS), r.spread >= r.gap and string.format("takes of its transition differ by %d ms", round(r.spread))
     or string.format("the transitions measured either side of it differ, by up to %d ms", round(r.gap)))
   if size > r.widest then rate(size > 12 and "low" or "medium", "its interval is wider than those measured") end
@@ -317,7 +322,7 @@ function F.plan(notes, events, profiles, fallback, opts)
   -- `on`: keyswitch keys held on, on[chan][key] = when; cc[chan][cc] = {value, t}; program[chan] = {value, t}
   local state = { on = {}, cc = {}, program = {} }
   local played, keyswitches = {}, {}
-  local counts = { fixed = 0, noProfile = 0, outside = 0, moved = 0, velocity = 0, cc11 = 0, high = 0, medium = 0, low = 0, held = 0, deaf = 0, full = 0, connected = 0, squeezed = 0, unlearnt = 0 }
+  local counts = { fixed = 0, noProfile = 0, outside = 0, moved = 0, velocity = 0, cc11 = 0, high = 0, medium = 0, low = 0, held = 0, deaf = 0, full = 0, connected = 0, squeezed = 0, unlearnt = 0, oneWay = 0 }
 
   local function choose(n)
     local best, bestScore, bestT
@@ -425,7 +430,10 @@ function F.plan(notes, events, profiles, fallback, opts)
       -- a connected note is late by its transition, and keeps its velocity: legato patches choose the
       -- transition's speed by it
       local joined = pl.joins and pl.joins.profile == p and F.legatoAt(p, pl.joins.note.pitch, n.pitch, n.vel) or nil
+      -- a legato profile that heard no transition going this way: fixed as if alone, but not trusted as much
+      local oneWay = pl.joins and pl.joins.profile == p and p.legato and not joined
       if joined then counts.connected = counts.connected + 1; c.connected = true
+      elseif oneWay then counts.oneWay = counts.oneWay + 1
       elseif pl.joins and not p.legato and (p.name or ""):lower():find("legato") then counts.unlearnt = counts.unlearnt + 1 end
       local target = joined and "off" or o.volume
       if target == "auto" then target = cc1Profile and "cc11" or "velocity" end
@@ -455,8 +463,10 @@ function F.plan(notes, events, profiles, fallback, opts)
       end
       c.delayMs = at.delayMs
       local volume = c.newVel ~= n.vel or (c.cc11Change or 0) ~= 0
-      if joined then c.confidence, c.why = legatoConfidence(joined, abs(n.pitch - pl.joins.note.pitch), n.t - pl.joins.note.t)
+      if joined then c.confidence, c.why = legatoConfidence(joined, abs(n.pitch - pl.joins.note.pitch), n.t - pl.joins.note.t,
+        at.outside or F.profileAt(p, pl.joins.note.pitch, level).outside)
       else c.confidence, c.why = F.confidence(p, n.pitch, level, volume) end
+      if oneWay and c.confidence == "high" then c.confidence, c.why = "medium", "no transition in its direction was heard in the test" end
       if not cc1Profile and c.newVel ~= n.vel then
         local conf, why = F.confidence(p, n.pitch, c.newVel, volume)
         if F.LEVEL[conf] < F.LEVEL[c.confidence] then c.confidence, c.why = conf, why end
@@ -507,9 +517,10 @@ function F.plan(notes, events, profiles, fallback, opts)
       if pl.joins then
         local m, p = pl.joins.note, changes[pl.joins.note.id]
         local least = p.newT + min(n.t - m.t, 0.02)
-        if c.newT < least - 1e-9 and not c.held then -- never past the note it carries on from
+        -- never past the note it carries on from; on other patches (a rolled chord) nothing is carried on
+        if pl.profile and pl.profile.legato and c.newT < least - 1e-9 and not c.held then
           c.shiftMs = c.shiftMs + (least - c.newT) * 1000
-          c.newT, c.newTEnd = least, max(c.newTEnd, least + 0.001)
+          c.newT, c.newTEnd = least, max(o.moveEnds and n.tEnd + c.shiftMs / 1000 or n.tEnd, least + 0.001)
           counts.squeezed = counts.squeezed + 1
         end
         p.newTEnd = max(p.newTEnd, c.newT + min(m.tEnd - n.t, 0.05))
@@ -680,6 +691,11 @@ function F.plan(notes, events, profiles, fallback, opts)
   if counts.unlearnt > 0 then
     warnings[#warnings + 1] = counts.unlearnt .. (counts.unlearnt == 1 and " connected note was" or " connected notes were") ..
       " moved as if played on its own: this legato profile has no transitions. Measure it again with Legato on."
+  end
+  if counts.oneWay > 0 then
+    warnings[#warnings + 1] = counts.oneWay .. (counts.oneWay == 1 and " connected note goes" or " connected notes go") ..
+      " up or down where the test heard no transitions that way, so " .. (counts.oneWay == 1 and "it was" or "they were") ..
+      " placed as if played alone. Measure the patch again, and listen to " .. (counts.oneWay == 1 and "it." or "them.")
   end
   if counts.deaf > 0 then
     warnings[#warnings + 1] = counts.deaf .. (counts.deaf == 1 and " note was" or " notes were") ..

@@ -60,7 +60,7 @@ Their main DAW is Ableton Live; Cubase and REAPER matter too.
 | `docs/profile-format.md` | **What is saved**: profiles (version 2), `Library.json`, `Instruments.json`. Change it with the format. |
 | `tests/lua_parity.js` | Lua and the engine measure the same renders (and plan the same fix) and must agree. |
 | `tests/lua/test_scripts.lua` | Both windows end to end in `reaper_mock.lua` + `imgui_mock.lua`; the mock's *Apply FX* renders the made-up library via `render_cli.js`. |
-| `mac/Sources/NoteFixer/*.swift` | The Mac app: `AUHost` (list, load, state, the plug-in's window, offline render), `Store` (instruments, settings, the run), `ContentView`, `Theme` (house colours), `Bridge` (Swift over the C bridge), `SelfTest`. |
+| `mac/Sources/NoteFixer/*.swift` | The Mac app: `AUHost` (list, load, state, the plug-in's window, offline render), `Store` (instruments, settings, the run), `Measuring` (what the run asks for and when it tries again), `ContentView`, `Theme` (house colours), `Bridge` (Swift over the C bridge), `SelfTest`. |
 | `mac/Sources/NPVFBridge` | C: one Lua state, `npvf_call` (JSON in and out) and `npvf_measure` (audio in, read note by note, stoppable). |
 | `mac/Sources/CLua` | Lua 5.4.6, unchanged (headers in `include/` for SwiftPM). |
 | `mac/Lua/npvf_app.lua` | The app's JSON API over the shared Lua. |
@@ -154,7 +154,8 @@ A fresh container has no Lua: `apt-get update && apt-get install -y lua5.4`.
 
 - **Legato** (0016): `LEGATO` and `takeover` in `engine.js` match
   `npvf_measure.lua`; `legatoAt` and the connection rules match `npvf_fix.lua`.
-  A fix must neither break nor make a connection. `S.LEGATO` in the synth plays
+  A fix must neither break nor make a connection. Holding a note back so it
+  doesn't pass the one before is for legato only, never a rolled chord. `S.LEGATO` in the synth plays
   true transitions: check against `S.expectedLegatoMs`.
 - **CC11's response** (0015): `EXPRESSION` in `engine.js` and
   `npvf_measure.lua` hold the same test. Its notes play loudest first, end at

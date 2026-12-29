@@ -284,66 +284,41 @@ final class Store: ObservableObject {
       for art in arts {
         if stopRequested { break outer }
         let label = inst.name + (art.map { " - " + $0.name } ?? "")
-        let cc1 = (art?.dynamics ?? 1) == 2
-        var layoutArgs: [String: Any] = ["low": opts.low, "high": opts.high, "levels": opts.levels, "takes": opts.takes,
-                                         "skipKeys": keyswitchKeys(inst), "dynamics": cc1 ? "cc1" : "velocity", "expression": true]
-        layoutArgs["legato"] = "byName" // connected notes too, for articulations (or instruments) named legato
-        layoutArgs["articulation"] = art.map { $0.name.isEmpty ? inst.name : $0.name } ?? inst.name
-        if let art {
-          layoutArgs["send"] = (try? Bridge.object(art.send)) ?? []
-          if let ch = art.channel { layoutArgs["outChannel"] = ch }
-        }
+        let layoutArgs = Measuring.layoutArgs(inst, art, low: opts.low, high: opts.high, levels: opts.levels, takes: opts.takes,
+                                              skipKeys: keyswitchKeys(inst))
         let layout: [String: Any]
         do { layout = try bridge.call("layout", layoutArgs) } catch { note("\(label): \(error.localizedDescription)", warn: true); continue }
         let events = AUHost.events(fromLayout: layout)
         let seconds = (layout["length"] as? NSNumber)?.doubleValue ?? 0
-        var best: [String: Any]?
-        for attempt in 1...2 {
-          status = "Playing \(label)"
-          let base = Double(done) / Double(total)
-          let rendered: [Float]
-          do {
-            let stopper = self.stopper
-            rendered = try await Task.detached(priority: .userInitiated) { [weak self] in
+        let base = Double(done) / Double(total)
+        let request: [String: Any] = [
+          "layout": layout,
+          "measure": ["alignTo": settings.alignStart ? "start" : "attack"],
+          "meta": metadata(inst, art),
+        ]
+        let stopper = self.stopper
+        let best: [String: Any]?
+        do {
+          best = try await Measuring.twoTries({
+            status = "Playing \(label)"
+            let rendered = try await Task.detached(priority: .userInitiated) { [weak self] in
               try AUHost.renderOffline(unit, events: events, seconds: seconds) { f in
                 Task { @MainActor in self?.progress = base + f * 0.4 / Double(total) }
                 return stopper.isSet
               }
             }.value
-          } catch is CancellationError { break outer } catch {
-            note("\(label): \(error.localizedDescription)", warn: true)
-            break
-          }
-          status = "Measuring \(label)"
-          let request: [String: Any] = [
-            "layout": layout,
-            "measure": ["alignTo": settings.alignStart ? "start" : "attack"],
-            "meta": metadata(inst, art),
-          ]
-          let result: [String: Any]
-          do {
-            let stopper = self.stopper
-            result = try await Task.detached(priority: .userInitiated) { [weak self] in
-              try bridge.measure(mono: rendered, sampleRate: 48000, request: request) { i, n in
-                Task { @MainActor in self?.progress = base + (0.4 + 0.6 * Double(i) / Double(n)) / Double(total) }
-                return stopper.isSet
-              }
-            }.value
-          } catch {
-            if error.localizedDescription == "stopped" { break outer }
-            note("\(label): \(error.localizedDescription)", warn: true)
-            break
-          }
-          let found = ((result["stats"] as? [String: Any])?["found"] as? NSNumber)?.intValue ?? 0
-          let notes = ((result["stats"] as? [String: Any])?["notes"] as? NSNumber)?.intValue ?? 1
-          let bestFound = ((best?["stats"] as? [String: Any])?["found"] as? NSNumber)?.intValue ?? -1
-          if found > bestFound { best = result }
-          // Mostly silent the first time: perhaps still loading. Keys outside a patch's range are silent too,
-          // so a second try that hears no more is taken as its range.
-          if found >= notes * 8 / 10 || attempt == 2 { break }
-          note("\(label): only \(found) of \(notes) notes were heard. Waiting longer and trying again.", warn: true)
-          if !(await wait(Double(settings.waitSeconds), "Waiting for \(inst.name) to load its samples")) { break outer }
-        }
+            status = "Measuring \(label)"
+            do {
+              return try await Task.detached(priority: .userInitiated) { [weak self] in
+                try bridge.measure(mono: rendered, sampleRate: 48000, request: request) { i, n in
+                  Task { @MainActor in self?.progress = base + (0.4 + 0.6 * Double(i) / Double(n)) / Double(total) }
+                  return stopper.isSet
+                }
+              }.value
+            } catch { throw error.localizedDescription == "stopped" ? CancellationError() : error }
+          }, wait: { await wait(Double(settings.waitSeconds), "Waiting for \(inst.name) to load its samples") },
+             note: { note("\(label): \($0)", warn: true) })
+        } catch { break outer } // only stopping gets here
         if let best { if saveResult(best, label: label) { saved += 1 } }
         done += 1
         progress = Double(done) / Double(total)

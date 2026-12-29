@@ -232,6 +232,72 @@ test("only trusted notes are fixed, a chord stays together, and the counts say s
   ok(plan.changes[b.id].why:find("48 ms"), plan.changes[b.id].why)
 end)
 
+test("a volume fix from a profile that never saved how loudness varies isn't rated high", function()
+  local p = { name = "1.1", dynamics = "velocity", dbPerVelocity = 0.25, entries = {} }
+  for i, v in ipairs({ 60, 100 }) do p.entries[i] = { pitch = 60, vel = v, delayMs = 50, deviationDb = 6, spreadMs = 2, takes = 2 } end
+  local a = note(1, 60, 100)
+  local c = F.plan({ a }, {}, { p }, p, {}).changes[a.id]
+  ok(c.newVel == 76 and c.confidence == "medium" and c.why:find("measure the patch again"), c.confidence .. ": " .. c.why)
+  ok(F.plan({ a }, {}, { p }, p, { volume = "off" }).changes[a.id].confidence == "high", "its timing alone still is")
+  p.entries[1].spreadDb, p.entries[2].spreadDb = 1, 1
+  ok(F.plan({ a }, {}, { p }, p, {}).changes[a.id].confidence == "high", "saved and small: high")
+end)
+
+print("Connected and overlapping notes")
+
+local function flat(name, keys, more)
+  local p = { name = name, dynamics = "velocity", dbPerVelocity = 0.25, entries = {} }
+  for _, k in ipairs(keys) do p.entries[#p.entries + 1] = { pitch = k[1], vel = 90, delayMs = k[2], deviationDb = 0, spreadMs = 0, spreadDb = 0, takes = 2 } end
+  for k, v in pairs(more or {}) do p[k] = v end
+  return p
+end
+local function transitions(list)
+  local t = {}
+  for _, x in ipairs(list) do t[#t + 1] = { from = x[1], pitch = x[2], vel = 90, delayMs = x[3], spreadMs = 0, takes = 2 } end
+  return { transitions = t }
+end
+
+test("a rolled chord on an ordinary patch is moved the whole way", function()
+  local p = flat("Harp", { { 60, 30 }, { 63, 130 }, { 67, 130 } })
+  local a, b, c = note(1, 60, 90, 2), note(1.05, 63, 90, 1.95), note(1.1, 67, 90, 1.9)
+  local plan = F.plan({ a, b, c }, {}, { p }, p, {})
+  near(plan.changes[a.id].shiftMs, -30, 1e-6); near(plan.changes[b.id].shiftMs, -130, 1e-6); near(plan.changes[c.id].shiftMs, -130, 1e-6)
+  ok(plan.counts.squeezed == 0 and #plan.warnings == 0, table.concat(plan.warnings, " "))
+end)
+
+test("a connected note held back keeps its length", function()
+  local p = flat("Legato", { { 60, 10 }, { 64, 10 } }, { legato = transitions({ { 60, 64, 130 }, { 64, 60, 130 } }) })
+  local a, b = note(1, 60, 90, 0.1), note(1.05, 64, 90, 0.95)
+  local plan = F.plan({ a, b }, {}, { p }, p, {})
+  local c = plan.changes[b.id]
+  near(c.newT, 1.01, 1e-6, "just after the note before"); near(c.newTEnd - c.newT, 0.95, 1e-6, "its length")
+  ok(plan.counts.squeezed == 1, "and it says so")
+  local fixed = F.plan({ a, b }, {}, { p }, p, { moveEnds = false }).changes[b.id]
+  near(fixed.newTEnd, 2, 1e-6, "with Move note ends off, its end stays")
+end)
+
+test("connected notes outside the keys measured are rated low", function()
+  local p = flat("Legato", { { 48, 50 }, { 72, 50 } }, { legato = transitions({ { 60, 62, 150 }, { 62, 60, 150 } }) })
+  local a, b = note(1, 90, 90, 1.1), note(2, 92, 90, 1)
+  local plan = F.plan({ a, b }, {}, { p }, p, {})
+  ok(plan.changes[b.id].connected and plan.changes[b.id].confidence == "low", plan.changes[b.id].confidence)
+  ok(plan.changes[b.id].why:find("outside the keys measured"), plan.changes[b.id].why)
+  local c, d = note(1, 73, 90, 1.1), note(2, 72, 90, 1)
+  ok(F.plan({ c, d }, {}, { p }, p, {}).changes[d.id].confidence == "low", "nor when only the note before is outside")
+  local held = F.plan({ a, b }, {}, { p }, p, { minConfidence = "high" })
+  ok(held.changes[b.id].shiftMs == 0, "so High only leaves it")
+end)
+
+test("a connection in a direction the test never heard says so, and isn't rated high", function()
+  local p = flat("Legato", { { 60, 50 }, { 64, 50 } }, { legato = transitions({ { 60, 64, 150 } }) })
+  local a, b = note(1, 64, 90, 1.1), note(2, 60, 90, 1)
+  local plan = F.plan({ a, b }, {}, { p }, p, {})
+  local c = plan.changes[b.id]
+  ok(not c.connected and c.confidence == "medium" and c.why:find("direction"), c.confidence .. ": " .. c.why)
+  ok(#plan.warnings == 1 and plan.warnings[1]:find("^1 connected note goes"), table.concat(plan.warnings, " "))
+  ok(#F.plan({ note(1, 60, 90, 1.1), note(2, 64, 90, 1) }, {}, { p }, p, {}).warnings == 0, "the way it did hear is fine")
+end)
+
 print("Files")
 
 test("JSON round trip, with names that need escaping", function()

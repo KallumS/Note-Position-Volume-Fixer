@@ -125,8 +125,8 @@ enum AUHost {
         tries += 1
       }
       guard status == .success, Int(buffer.frameLength) == n else {
-        throw BridgeError(message: String(format: "The instrument stopped rendering %.1f s into the test, so nothing was measured. Try again, with more seconds to load samples.",
-                                          Double(frame) / sampleRate))
+        unit.auAudioUnit.reset() // no note left hanging into the next try
+        throw StalledRender(at: Double(frame) / sampleRate)
       }
       let got = Int(buffer.frameLength)
       if let data = buffer.floatChannelData {

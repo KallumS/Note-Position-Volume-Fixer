@@ -26,3 +26,5 @@ its volume changes are held back.
 
 Ratings aren't saved in profiles, so the limits can change without measuring
 again. The entries gained `spreadDb` and `atEdge` for them.
+An older profile without `spreadDb` can't have a volume fix rated high: not
+knowing how much takes differ isn't the same as no difference (1.2.1).

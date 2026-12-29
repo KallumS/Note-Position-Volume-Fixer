@@ -95,6 +95,12 @@ test('and it is right about the library', () => {
   ok(got.stats.found === got.stats.notes, 'every note');
 });
 
+test('legato is measured for an articulation whose map calls it that, whatever its name', () => {
+  const o = { low: 48, high: 72, levels: [90], takes: 1, legato: 'byName', articulation: 'Smooth' };
+  ok(!(call('layout', o).pairs || []).length, 'not by its name alone');
+  ok(call('layout', Object.assign({ category: 'legato' }, o)).pairs.length > 10, 'by its category');
+});
+
 test('Stop stops it', () => {
   const r = spawnSync(exe, [lua, 'measure', wav, req, '5'], { encoding: 'utf8', maxBuffer: 1 << 28 });
   const out = JSON.parse(r.stdout);

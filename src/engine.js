@@ -735,16 +735,34 @@
   }
 
   function analyse(midi, audio, options) {
-    const at = lagMs => analyseAt(midi, audio, Object.assign({}, options, { lagMs }));
+    const shared = { tried: 0 }; // the sound's envelope: the same whichever lag is tried; and how many notes were measured in all
+    const at = (lagMs, trying) => analyseAt(midi, audio, Object.assign({}, options, { lagMs }), shared, trying);
     if (options && isFinite(options.lagMs) && options.lagMs !== null) return at(options.lagMs);
-    let best = at(null), score = pitchMatch(best);
-    const first = best.typicalDelay;
-    for (const L of best.lags.filter(L => Math.abs(L - first) > 0.05).sort((a, b) => Math.abs(a) - Math.abs(b))) {
-      const x = at(L * 1000), s = pitchMatch(x);
+    const { typicalDelay: first, lags } = at(null, 'lags');
+    const others = lags.filter(L => Math.abs(L - first) > 0.05).sort((a, b) => Math.abs(a) - Math.abs(b));
+    // Compared on some of the notes; then the whole part is measured with the winner, and with any that came close.
+    // Level scores (within 1.5%) are lags whose windows hold the same sounds, so the first of them will do.
+    let likely = [null].concat(others.map(L => L * 1000));
+    if (others.length) {
+      const scores = likely.map(lag => pitchMatch(at(lag, 'sample'))), top = Math.max.apply(null, scores);
+      const winner = scores.findIndex(s => s >= top * 0.985);
+      likely = likely.filter((lag, i) => i === winner || (scores[i] >= top * 0.88 && scores[i] < top * 0.985));
+    }
+    let best = at(likely[0]), score = pitchMatch(best);
+    for (const lag of likely.slice(1)) {
+      const x = at(lag), s = pitchMatch(x);
       if (s > score * 1.02) { best = x; score = s; }
     }
+    best.tried = shared.tried;
     best.options.lagMs = null; // searched for again next time
     return best;
+  }
+
+  /** Runs of 8 notes in a row, spread over the part (single notes at even steps could all be one key of a pattern). */
+  function sampleOf(notes) {
+    const run = 8, runs = 4;
+    if (notes.length <= run * runs) return notes;
+    return Array.from({ length: runs }, (_, i) => Math.round(i * (notes.length - run) / (runs - 1))).flatMap(k => notes.slice(k, k + run));
   }
 
   /**
@@ -756,7 +774,8 @@
       : isFinite(n.harmonicShareDb) && n.measuredOn === 'harmonics' ? Math.pow(10, Math.min(0, n.harmonicShareDb) / 10) : 0.25), 0);
   }
 
-  function analyseAt(midi, audio, options) {
+  /** `trying`: 'lags' only finds the likely lags; 'sample' then measures some of the notes, for pitchMatch. */
+  function analyseAt(midi, audio, options, shared = { tried: 0 }, trying = null) {
     const o = Object.assign({}, ANALYSE_DEFAULTS, options || {});
     const tm = tempoMap(midi, o.tempoBpm);
     const ts = timeSignature(midi);
@@ -794,8 +813,7 @@
     }
     const polyphonic = notes.some(n => n.overlapped);
 
-    const kw = kWeight(x, fs);
-    const benv = envelope(kw, fs, 0.0005, 0.003);
+    const benv = shared.benv || (shared.benv = envelope(kWeight(x, fs), fs, 0.0005, 0.003));
 
     // The part's typical delay: the lag at which the note starts best line up with rises in the sound.
     const d = Math.round(0.005 / benv.hop);
@@ -819,6 +837,7 @@
       if (s < bestScore * 0.5 || lags.length === 5) break;
       if (lags.every(q => Math.abs(q - L) > 0.05)) lags.push(L);
     }
+    if (trying === 'lags') return { typicalDelay: typical, lags };
     if (o.lagMs !== null) typical = o.lagMs / 1000;
 
     // A note's own harmonics, band-passed out of the mix: other pitches and the last note's tail mostly fall away.
@@ -907,10 +926,12 @@
       }
     };
     const first = o.method === 'whole' ? 'whole' : 'harmonics';
-    for (const n of notes) keep(n, measure(n, first));
+    const measured = trying === 'sample' ? sampleOf(byStart.filter(n => n.startTick < expressionFrom)) : notes;
+    for (const n of measured) keep(n, measure(n, first));
+    shared.tried += measured.length;
     if (o.method === 'auto') {
       // Mostly not found on harmonics: an unpitched sound, or pitches the MIDI doesn't match. Use the whole sound.
-      const single = notes.filter(n => n.chord < 0);
+      const single = measured.filter(n => n.chord < 0);
       const onHarm = single.filter(n => n.found).length;
       const share = median(single.filter(n => n.found && n.measuredOn === 'harmonics').map(n => n.harmonicShareDb));
       if (single.length && (onHarm < single.length / 2 || share < -12)) {
@@ -918,6 +939,8 @@
         if (share < -12 || tries.filter(m => ok(m.r)).length > onHarm) single.forEach((n, i) => keep(n, tries[i]));
       }
     }
+
+    if (trying === 'sample') return { measured };
 
     // Loudness: from the note's own onset to its end, the next note's onset, or 400 ms, whichever is first.
     // Every note is measured the same way: on its harmonics unless everything was measured on the whole sound.
@@ -987,7 +1010,7 @@
       midi, tempo: tm, timeSig: ts,
       notes: all,
       measured: main, expression, legato,
-      typicalDelay: typical, lags,
+      typicalDelay: typical, lags, tried: notes.length,
       polyphonic, metric,
       chords: chordId > 0 ? new Set(notes.filter(n => n.chord >= 0).map(n => n.chord)).size : 0,
       model,
@@ -1084,6 +1107,8 @@
     if (volume) list.push([byLimits(spreadDb, CONFIDENCE.db), 'takes of it differ by ' + spreadDb.toFixed(1) + ' dB']);
     if (missed) list.push(['medium', 'some takes of it were not heard']);
     if (used.some(e => !(e.takes >= 2))) list.push(['medium', 'it was measured only once']);
+    // profiles from before 1.2 don't have it: not knowing isn't the same as no difference
+    if (volume && used.some(e => !Number.isFinite(e.spreadDb))) list.push(['medium', 'the profile doesn\'t say how much its loudness varies: measure the patch again']);
     if (lo !== hi) list.push(['medium', 'its own key was not measured']);
     if (far > 20) list.push(['medium', 'it is well beyond the levels measured']);
     return worst(list);
@@ -1194,6 +1219,7 @@
   /** `heldSec`: how long the note before had been held. */
   function legatoConfidence(p, from, to, vel, heldSec) {
     const r = legatoAt(p, from, to, vel), size = Math.abs(to - from), list = [];
+    if (profileAt(p, from, vel).outside || profileAt(p, to, vel).outside) list.push(['low', 'it or the note before is outside the keys measured']);
     list.push([byLimits(r.spread + r.gap, CONFIDENCE.ms), r.spread >= r.gap ? 'takes of its transition differ by ' + Math.round(r.spread) + ' ms'
       : 'the transitions measured either side of it differ, by up to ' + Math.round(r.gap) + ' ms']);
     if (size > r.widest) list.push([size > 12 ? 'low' : 'medium', 'its interval is wider than those measured']);
@@ -1390,10 +1416,13 @@
       const n = c.note, p = n.joins && changeOf.get(n.joins);
       if (p) {
         const least = p.newStartTick + Math.min(n.startTick - p.note.startTick, ticks(p.newStartTick, 0.02));
-        if (c.newStartTick < least && !c.held) { // never past the note it carries on from
+        // never past the note it carries on from; on other patches (a rolled chord) nothing is carried on
+        const carriesOn = n.measuredOn === 'takeover' || (result.profile && result.profile.legato);
+        if (carriesOn && c.newStartTick < least && !c.held) {
           const by = (tm.toSec(least) - tm.toSec(c.newStartTick)) * 1000;
-          c.newStartTick = least; c.newEndTick = Math.max(c.newEndTick, least + 1);
           c.shiftMs += by; c.predictedDelayMs += by;
+          c.newStartTick = least;
+          c.newEndTick = Math.max(o.moveEnds ? Math.round(tm.toTick(tm.toSec(n.endTick) + c.shiftMs / 1000)) : n.endTick, least + 1);
           squeezed++;
         }
         p.newEndTick = Math.max(p.newEndTick, c.newStartTick + Math.min(p.note.endTick - n.startTick, ticks(c.newStartTick, 0.05)));
@@ -1802,14 +1831,20 @@
     }
     // Connected notes: late by their transition, not by the key played on its own.
     joinNotes(notes);
+    let oneWay = 0;
     for (const n of notes) {
       const from = n.joins && n.joins.pitch, at = from !== null && legatoAt(profile, from, n.pitch, n.vel);
+      if (!at && n.joins && profile.legato) { // no transition heard going this way: as if alone, but not trusted as much
+        const alone = n.confidenceAt;
+        n.confidenceAt = (level, volume) => lower(alone(level, volume), { confidence: 'medium', why: 'no transition in its direction was heard in the test' });
+        oneWay++;
+      }
       if (!at) continue;
       n.connected = true;
       n.delay = at.delayMs / 1000;
       n.delayAt = v => legatoAt(profile, from, n.pitch, v).delayMs / 1000;
       n.confidenceAt = () => legatoConfidence(profile, from, n.pitch, n.vel, n.t - n.joins.t);
-      n.measuredOn = 'legato'; n.check = false;
+      n.measuredOn = 'legato';
     }
     // overlapping notes can't take CC11 one at a time
     const byStart = notes.slice().sort((a, b) => a.t - b.t);
@@ -1818,6 +1853,10 @@
     }
     const outside = notes.filter(n => n.check).length;
     const warnings = outside ? [outside + (outside === 1 ? ' note is' : ' notes are') + " outside the profile's range and use its nearest key."] : [];
+    if (oneWay) {
+      warnings.push(oneWay + (oneWay === 1 ? ' connected note goes' : ' connected notes go') + ' up or down where the test heard no transitions that way, so ' +
+        (oneWay === 1 ? 'it was' : 'they were') + ' placed as if played alone. Measure the patch again, and listen to ' + (oneWay === 1 ? 'it.' : 'them.'));
+    }
     const delays = notes.map(n => n.delay);
     return {
       version: VERSION, options: o, midi, tempo: tm, timeSig: timeSignature(midi),

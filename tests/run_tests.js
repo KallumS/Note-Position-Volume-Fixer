@@ -842,5 +842,78 @@ test('the takeover is found through vibrato and noise', () => {
   ok(err.length >= 70 && med(err) < 4 && max(err) < 20, 'median ' + med(err) + ', worst ' + max(err));
 });
 
+console.log('After the review of 1.2');
+
+// Notes that start `gap` seconds apart and are held; at 120 BPM a beat is half a second.
+const heldPart = (keys, gapSec, endSec) => NPVF.parseMidi(S.part(keys.map((k, i) => ({ beat: 4 + i * gapSec * 2, beats: (endSec - i * gapSec) * 2, pitch: k, vel: 90 }))));
+const trans = list => ({ transitions: list.map(([from, pitch, delayMs]) => ({ from, pitch, vel: 90, delayMs, spreadMs: 0, takes: 2 })) });
+const sure = { spreadMs: 0, spreadDb: 0 };
+
+test('a rolled chord on an ordinary patch is moved the whole way', () => {
+  const p = NPVF.plan(NPVF.fromProfile(heldPart([60, 63, 67], 0.05, 2), rated([entry(60, 90, 30, sure), entry(63, 90, 130, sure), entry(67, 90, 130, sure)])));
+  p.changes.forEach((c, i) => near(c.shiftMs, [-30, -130, -130][i], 0.6, 'note ' + (i + 1)));
+  ok(!p.warnings.length, p.warnings.join());
+});
+
+test('a rolled chord measured in its own render is moved the whole way too', () => {
+  const lib = Object.assign({}, S.LIBRARY, { delayMs: k => (k === 48 ? 20 : 130), attackMs: () => 10, gainDb: () => 0 });
+  const m = S.part([0, 1, 2, 3].flatMap(i => [48, 55, 64].map((k, j) => ({ beat: 4 + i * 6 + j * 0.12, beats: 3 - j * 0.12, pitch: k, vel: 90 }))));
+  const p = NPVF.plan(NPVF.analyse(NPVF.parseMidi(m), S.render(m, { lib }), {}), { volumeMode: 'off' });
+  ok(!/too fast/.test(p.warnings.join()), p.warnings.join());
+  p.changes.filter(c => c.note.found).forEach(c => near(c.predictedDelayMs, 0, 1, c.note.pitch + ' lands'));
+});
+
+test('a connected note held back keeps its length', () => {
+  const midi = NPVF.parseMidi(S.part([{ beat: 4, beats: 0.2, pitch: 60, vel: 90 }, { beat: 4.1, beats: 1.9, pitch: 64, vel: 90 }]));
+  const prof = Object.assign(rated([entry(60, 90, 10, sure), entry(64, 90, 10, sure)]), { legato: trans([[60, 64, 130], [64, 60, 130]]) });
+  const c = NPVF.plan(NPVF.fromProfile(midi, prof)).changes[1], was = c.note.endTick - c.note.startTick;
+  ok(c.shiftMs > -45, 'held back: ' + c.shiftMs);
+  near(c.newEndTick - c.newStartTick, was, 1, 'its length in ticks');
+  ok(NPVF.plan(NPVF.fromProfile(midi, prof), { moveEnds: false }).changes[1].newEndTick === c.note.endTick, 'with Move note ends off, its end stays');
+});
+
+test('connected notes outside the keys measured are rated low, and counted', () => {
+  const prof = Object.assign(rated([entry(48, 90, 50, sure), entry(72, 90, 50, sure)]), { legato: trans([[60, 62, 150], [62, 60, 150]]) });
+  const r = NPVF.fromProfile(heldPart([90, 92], 1, 2), prof), c = NPVF.plan(r).changes[1];
+  ok(c.note.connected && c.confidence === 'low' && /outside the keys measured/.test(c.why), c.confidence + ': ' + c.why);
+  ok(/^2 notes are outside/.test(r.warnings[0]), r.warnings.join());
+});
+
+test('a connection in a direction the test never heard says so, and isn\'t rated high', () => {
+  const prof = Object.assign(rated([entry(60, 90, 50, sure), entry(64, 90, 50, sure)]), { legato: trans([[60, 64, 150]]) });
+  const r = NPVF.fromProfile(heldPart([64, 60], 1, 2), prof), c = NPVF.plan(r).changes[1];
+  ok(!c.note.connected && c.confidence === 'medium' && /direction/.test(c.why), c.confidence + ': ' + c.why);
+  ok(r.warnings.length === 1 && /^1 connected note goes/.test(r.warnings[0]), r.warnings.join());
+  ok(!NPVF.fromProfile(heldPart([60, 64], 1, 2), prof).warnings.length, 'the way it did hear is fine');
+});
+
+test('a volume fix from a profile that never saved how loudness varies isn\'t rated high', () => {
+  const p = rated([entry(60, 90, 50, { spreadMs: 2, deviationDb: 6 })]);
+  delete p.entries[0].spreadDb;
+  const c = NPVF.profileConfidence(p, 60, 90, true);
+  ok(c.confidence === 'medium' && /measure the patch again/.test(c.why), c.confidence + ': ' + c.why);
+  ok(NPVF.profileConfidence(p, 60, 90, false).confidence === 'high', 'its timing alone still is');
+});
+
+test('two alignments that nearly tie are told apart on the whole part', () => {
+  // found by comparing 60 made-up parts with measuring everything at every lag: 32 notes alone chose wrongly here
+  const c = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'fixtures/near_tie.json'), 'utf8')), lib = Object.assign({}, S.LIBRARY, { delayMs: (k, v) => S.LIBRARY.delayMs(k, v) + c.addMs });
+  const m = S.part(c.notes.map(([beat, beats, pitch, vel]) => ({ beat, beats, pitch, vel })));
+  const r = NPVF.analyse(NPVF.parseMidi(m), S.render(m, { lib, fs: 24000 }), {});
+  const wrong = r.measured.filter(n => n.found && Math.abs(n.delay * 1000 - S.expectedOnsetMs(n.pitch, n.vel, lib)) > 40).length;
+  ok(wrong === 0, wrong + ' taken for another note');
+});
+
+test('a steady part isn\'t measured several times over', () => {
+  const m = S.part(Array.from({ length: 240 }, (_, i) => ({ beat: 4 + i * 0.5, beats: 0.4, pitch: 55 + (i * 7) % 19, vel: 60 + (i * 13) % 60 })));
+  const midi = NPVF.parseMidi(m), a = S.render(m);
+  const took = o => { const s = Date.now(), r = NPVF.analyse(midi, a, o); return [Date.now() - s, r]; };
+  const [all, r] = took({}), [once, r1] = took({ lagMs: r.typicalDelay * 1000 });
+  console.log('       240 notes: ' + Math.round(all) + ' ms, against ' + Math.round(once) + ' for one pass; ' + r.lags.length + ' alignments likely');
+  ok(r.lags.length > 1, 'there is something to choose between');
+  ok(r.tried < 1.6 * 240 && r1.tried === 240, 'notes measured to get there: ' + r.tried); // counted, not timed: a busy computer can't change it
+  ok(r.measured.every((n, i) => n.delay === r1.measured[i].delay && n.loudDb === r1.measured[i].loudDb), 'and it is that one pass, whole');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

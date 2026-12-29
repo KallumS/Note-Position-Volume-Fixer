@@ -29,6 +29,40 @@ enum SelfTest {
       }
     }
 
+    print("The run")
+    do {
+      var art = Articulation(name: "Smooth")
+      let inst = Instrument(name: "Strings", plugin: "", component: ComponentID(AudioComponentDescription()))
+      func pairs(_ a: Articulation) throws -> Int {
+        let args = Measuring.layoutArgs(inst, a, low: 48, high: 72, levels: [90], takes: 1, skipKeys: [])
+        return (try bridge.call("layout", args)["pairs"] as? [Any])?.count ?? 0
+      }
+      let unnamed = try pairs(art)
+      art.category = "legato"
+      let marked = try pairs(art)
+      check(unnamed == 0 && marked > 10, "legato is measured where the map calls it that: \(unnamed) pairs, then \(marked)")
+
+      let heard: [String: Any] = ["stats": ["found": 20, "notes": 20]], faint: [String: Any] = ["stats": ["found": 3, "notes": 20]]
+      func tries(_ outcomes: [Result<[String: Any], Error>], stopAtWait: Bool = false) async -> (found: Int?, played: Int, waits: Int, said: Int, stopped: Bool) {
+        var played = 0, waits = 0, said = 0
+        do {
+          let best = try await Measuring.twoTries({ played += 1; return try outcomes[played - 1].get() },
+                                                  wait: { waits += 1; return !stopAtWait }, note: { _ in said += 1 })
+          return (((best?["stats"] as? [String: Any])?["found"] as? Int), played, waits, said, false)
+        } catch { return (nil, played, waits, said, true) }
+      }
+      let stalled = Result<[String: Any], Error>.failure(StalledRender(at: 1)), broken = Result<[String: Any], Error>.failure(BridgeError(message: "no MIDI"))
+      check(await tries([.success(heard)]) == (20, 1, 0, 0, false), "heard at once: played once")
+      check(await tries([.success(faint), .success(heard)]) == (20, 2, 1, 1, false), "mostly silent: waits and plays it again")
+      check(await tries([stalled, .success(heard)]) == (20, 2, 1, 1, false), "stalled: waits and plays it again")
+      check(await tries([stalled, stalled]) == (nil, 2, 1, 2, false), "stalled twice: says so, and goes on to the next")
+      check(await tries([.success(faint), stalled]) == (3, 2, 1, 2, false), "what was heard before a stall is kept")
+      check(await tries([broken]) == (nil, 1, 0, 1, false), "another error isn't tried again")
+      check(await tries([stalled], stopAtWait: true) == (nil, 1, 1, 1, true), "Stop works while it waits")
+    } catch {
+      check(false, "the run: \(error.localizedDescription)")
+    }
+
     print("Apple's DLS synth")
     let dls = ComponentID(AudioComponentDescription(componentType: kAudioUnitType_MusicDevice, componentSubType: kAudioUnitSubType_DLSSynth,
                                                     componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
