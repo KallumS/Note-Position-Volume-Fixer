@@ -33,9 +33,10 @@ Their main DAW is Ableton Live; Cubase and REAPER matter too.
 - [`docs/sessions/`](docs/sessions/) - one log per working session.
 - [`docs/HANDOVER.md`](docs/HANDOVER.md) - **start here in a new session**:
   where things stand, what has never been tried for real, what's next.
-- [`docs/chat/`](docs/chat/) - the whole first conversation (13-20 November
-  2026), exported by `tools/export_chat.py` from the session record before
-  the chat was cleared. Every user request is there in their own words.
+- [`docs/chat/`](docs/chat/) - the conversations: the first (13-20 November
+  2026) and the one that made 1.2 and 1.2.1 (29-31 December), exported by
+  `tools/export_chat.py` from the session record before the chat was cleared.
+  Every user request is there in their own words.
 
 ## Shape of it
 

@@ -1,9 +1,11 @@
 # Handover
 
-Where things stood on 29 December 2026, after an outside review's findings were
-fixed and its suggestions built (decisions 0012 to 0016).
+Where things stood on 31 December 2026: scripts 1.2.1 are live in ReaPack, after
+an outside review's findings were fixed, its suggestions built (decisions 0012
+to 0016), and 1.2 reviewed again.
 Read this, then `CLAUDE.md`, before changing anything. The whole first
-conversation is in [`chat/2026-11-13-chat.md`](chat/2026-11-13-chat.md).
+conversation is in [`chat/2026-11-13-chat.md`](chat/2026-11-13-chat.md), and the
+one that made 1.2 and 1.2.1 in [`chat/2026-12-29-chat.md`](chat/2026-12-29-chat.md).
 
 ## Who it's for
 
@@ -28,8 +30,8 @@ Explain in plain words; show pictures.
 | *Note Fixer for Mac*: hosts Audio Unit instruments, measures offline, same Lua via a C bridge | Done, 1.0 | The bridge here; on GitHub's macos-15: build, a self-test with Apple's DLS synth, the app starts |
 | Profile format version 2 and `Library.json` | Done | `docs/profile-format.md` |
 
-All of it is on `main` (merged 30 November 2026), so the ReaPack link in the
-README works.
+All of it is on `main`, with no open pull requests, and the ReaPack link in the
+README works. `release-1.2` and `release-1.2.1` are merged; nothing is only there.
 
 ## Never tried for real
 
@@ -68,6 +70,10 @@ questions:
 - `sh tools/test.sh` runs everything that runs here (Lua: `apt-get update &&
   apt-get install -y lua5.4` in a fresh container).
 - Swift is built only on GitHub: push, then read the *Mac app* run's log.
+  GitHub often drops the run after 15-30 minutes with no Mac free (no steps in
+  the job): that says nothing about the code, so rerun it.
+- To release: push a `release-x` branch, wait for the Mac build, check that the
+  pinned files download, then add the `index.xml` block and move `main` to it.
 - A measuring change goes into `src/engine.js` and `reaper/npvf_measure.lua`
   both; the parity and bridge tests hold them together.
 - A profile field is a promise: add, never rename or drop.

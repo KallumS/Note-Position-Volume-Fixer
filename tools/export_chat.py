@@ -1,18 +1,31 @@
 """Turns a Claude Code session record (.jsonl) into a readable Markdown chat.
 Keeps: the user's messages (and answers to questions), Claude's replies, and one line per tool step.
-Leaves out: Claude's private reasoning, tool output, system messages, and anything matching an email address."""
+Leaves out: Claude's private reasoning, tool output, system messages, and anything matching an email address.
+
+  python3 tools/export_chat.py <session.jsonl> <out.md> ["Title" "dates and where"]
+
+The repository is public: read the result before committing it."""
 import json, re, sys
 from datetime import datetime
 
 src, out = sys.argv[1], sys.argv[2]
+TITLE = sys.argv[3] if len(sys.argv) > 3 else "The chat that built Note Position & Volume Fixer"
+WHERE = sys.argv[4] if len(sys.argv) > 4 else "13-20 November 2026, between you and Claude (Claude Code, in the cloud)"
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-SCRATCH = re.compile(r"/tmp/claude-0/[^\s`'\"]*")
-SESSION = re.compile(r"/root/\.claude/[^\s`'\"]*")
+SCRATCH = re.compile(r"(?:/private)?/tmp/claude-\d+/[^\s`'\"]*")
+SESSION = re.compile(r"(?:/root|/Users/[^/\s]+)/\.claude/[^\s`'\"]*")
+REPO = re.compile(r"(?:/home/user|/Users/[^/\s]+(?:/[^/\n`'\"]+)*?)/Note-Position-Volume-Fixer/")
+HOME = re.compile(r"/Users/[^/\s]+")
+SYSTEM = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
+PASTED = re.compile(r"</?pasted_content[^>]*>\n?")
 
 def clean(s):
     s = EMAIL.sub("[email removed]", s)
     s = SCRATCH.sub("<scratch>", s)
     s = SESSION.sub("<session files>", s)
+    s = HOME.sub("~", REPO.sub("", s))
+    s = PASTED.sub("", SYSTEM.sub("", s))
+    s = s.replace("](Note-Position-Volume-Fixer.html)", "](../../Note-Position-Volume-Fixer.html)")
     return s.rstrip()
 
 def when(ts):
@@ -34,11 +47,14 @@ def step(name, inp):
     if name == "TaskUpdate": return f"Task {inp.get('taskId','')} → {inp.get('status','')}"
     if name == "SendUserFile": return "Sent you files: " + ", ".join(inp.get("files", []))
     if name == "ToolSearch": return f"Loaded tools: {inp.get('query','')}"
+    if name.startswith("mcp__Claude_Browser__"): return "Looked at the page in a browser"
+    if name == "ReportFindings": return "Listed the review's findings"
+    if name == "Skill": return f"Used a skill: {inp.get('skill','')}"
     short = name.replace("mcp__github__", "GitHub: ").replace("mcp__claude-code-remote__", "Session: ")
     return short + (": " + d if d else "")
 
-lines = ["# The chat that built Note Position & Volume Fixer", "",
-         "13-20 November 2026, between you and Claude (Claude Code, in the cloud).",
+lines = ["# " + TITLE, "",
+         WHERE + ".",
          "Made from the session's own record when the chat was about to be cleared.", "",
          "Kept: every message from you, every reply from Claude, and one line for each step Claude took "
          "(tucked under *Steps*). Left out: Claude's private reasoning, what each step printed, system "
@@ -64,9 +80,10 @@ speaker = None
 for raw in open(src, encoding="utf-8"):
     d = json.loads(raw)
     t = d.get("type")
+    if d.get("isCompactSummary") or d.get("isSidechain"): continue  # Claude's notes to itself
     if t == "attachment":
         a = d.get("attachment") or {}
-        if a.get("type") == "queued_command" and a.get("prompt"):
+        if a.get("type") == "queued_command" and isinstance(a.get("prompt"), str) and not a["prompt"].startswith("<task-notification>"):
             flush()
             lines += [f"### You, while Claude was working ({when(d.get('timestamp',''))})", "", clean(a["prompt"]), ""]
             speaker = "you"
@@ -83,12 +100,13 @@ for raw in open(src, encoding="utf-8"):
             if d.get("isMeta") and content.startswith("[Image"):
                 pending.append("Looked at a screenshot of the page")
                 continue
+            if d.get("isMeta") or not SYSTEM.sub("", content).strip(): continue  # the app's instructions, not the user's
             flush()
             lines += [f"## You ({when(d.get('timestamp',''))})", "", clean(content), ""]
             speaker = "you"
             continue
         for c in content or []:
-            if c.get("type") == "text" and "interrupted" in c.get("text", "").lower():
+            if c.get("type") == "text" and not d.get("isMeta") and "interrupted" in c.get("text", "").lower():
                 flush(); lines += ["*(You stopped Claude here and sent your message again with more detail.)*", ""]
             if c.get("type") == "tool_result" and c.get("tool_use_id") in asked:
                 res = c.get("content")
@@ -116,6 +134,7 @@ for raw in open(src, encoding="utf-8"):
                         lines.append(f"- *{clean(o.get('label',''))}*: {clean(o.get('description',''))}")
                     lines.append("")
             else:
+                if name.startswith("mcp__ccd_"): continue  # the app's own task list
                 pending.append(step(name, inp))
 flush()
 text = "\n".join(lines) + "\n"
